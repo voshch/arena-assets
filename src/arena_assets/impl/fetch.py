@@ -1,5 +1,6 @@
 import configparser
 import contextlib
+import fcntl
 import functools
 import gzip
 import hashlib
@@ -29,6 +30,7 @@ BUCKETS = ("arena-public", "arena-internal")
 LEGACY_BUCKET = "public"
 INDEX_FORMAT = 1
 MAX_UPLOAD = 4 << 30
+READ_TIMEOUT_S = 60.0
 TOKEN_HINT = "set ARENA_ASSETS_TOKEN or log in with 'gcloud auth login'"
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 ROOT = Path(__file__).resolve().parents[3]
@@ -161,6 +163,22 @@ def sha256_of(path: str) -> str:
     return digest.hexdigest()
 
 
+@contextlib.contextmanager
+def _claimed(part: str) -> typing.Iterator[None]:
+    """Hold the partial file *part* against every other download of it."""
+    while True:
+        with open(part, "ab") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            if not (os.path.exists(part) and os.path.samestat(os.fstat(f.fileno()), os.stat(part))):
+                continue
+            try:
+                yield
+            finally:
+                if os.path.exists(part) and os.path.getsize(part) == 0:
+                    os.remove(part)
+            return
+
+
 def outermost(assets: typing.Iterable[str]) -> list[str]:
     """Asset directories that lie inside no other listed asset directory."""
     listed = set(assets)
@@ -208,13 +226,18 @@ class Bucket:
                 self.token = resolve_token()
             return self.token
 
-    def _urlopen(self, url: str, token: str | None, **kwargs: typing.Any) -> http.client.HTTPResponse:
+    def _urlopen(self, url: str, token: str | None, timeout: float | None = None, **kwargs: typing.Any) -> http.client.HTTPResponse:
         try:
-            return urllib.request.urlopen(self._request(url, token, **kwargs))
+            return urllib.request.urlopen(self._request(url, token, **kwargs), timeout=timeout)
+        except TimeoutError:
+            raise self._silent() from None
         except urllib.error.URLError as e:
             if isinstance(e, urllib.error.HTTPError):
                 raise
             raise StoreError(f"cannot reach the asset store at {self._base}: {e.reason}") from None
+
+    def _silent(self) -> StoreError:
+        return StoreError(f"the asset store at {self._base} sent nothing for {READ_TIMEOUT_S:.0f} s")
 
     def _what(self, url: str, method: str) -> str:
         return f"{method} {self.bucket}/{urllib.parse.unquote(url.removeprefix(f'{self._base}/{self.bucket}/'))}"
@@ -236,7 +259,7 @@ class Bucket:
         what = self._what(url, kwargs.get("method", "GET"))
         token = self.token
         try:
-            return self._urlopen(url, token, **kwargs)
+            return self._urlopen(url, token, timeout=READ_TIMEOUT_S, **kwargs)
         except urllib.error.HTTPError as e:
             if e.code not in (401, 403):
                 raise
@@ -247,7 +270,7 @@ class Bucket:
             except StoreError:
                 raise self._refused(e, what, None) from None
         try:
-            return self._urlopen(url, token, **kwargs)
+            return self._urlopen(url, token, timeout=READ_TIMEOUT_S, **kwargs)
         except urllib.error.HTTPError as e:
             if e.code not in (401, 403):
                 raise
@@ -396,9 +419,12 @@ class Bucket:
             raise StoreError(f"GET {self.name}/{name}: {e.code} {_reason(e)}", status=e.code) from None
         size = 0
         with resp, open(part, "ab" if resp.status == 206 else "wb") as f:
-            while chunk := resp.read(1 << 20):
-                f.write(chunk)
-                size += len(chunk)
+            try:
+                while chunk := resp.read(1 << 20):
+                    f.write(chunk)
+                    size += len(chunk)
+            except TimeoutError:
+                raise self._silent() from None
         return size
 
     def download(self, name: str, local_path: str) -> int:
@@ -407,15 +433,18 @@ class Bucket:
         part = f"{local_path}.part"
         received = 0
         expected = actual = None
-        for _ in range(2):
-            received += self._receive(name, part)
-            expected = self.objects().get(name, {}).get("sha256")
-            actual = sha256_of(part)
-            if expected is None or actual == expected:
-                os.replace(part, local_path)
-                return received
-            os.remove(part)
-            self._refresh()
+        with _claimed(part):
+            if os.path.exists(local_path) and sha256_of(local_path) == self.objects().get(name, {}).get("sha256"):
+                return 0
+            for _ in range(2):
+                received += self._receive(name, part)
+                expected = self.objects().get(name, {}).get("sha256")
+                actual = sha256_of(part)
+                if expected is None or actual == expected:
+                    os.replace(part, local_path)
+                    return received
+                os.truncate(part, 0)
+                self._refresh()
         raise StoreError(f"{name}: downloaded sha256 {actual} does not match the index's {expected}")
 
     def upload(self, local_path: str, name: str, sha256: str | None = None, overwrite: bool = True) -> int:

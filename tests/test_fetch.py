@@ -1,5 +1,6 @@
 import pytest
 
+from arena_assets.impl import fetch
 from arena_assets.impl.fetch import Bucket, StoreError, fetch_database
 from arena_assets.utils.logging import initialize
 
@@ -21,6 +22,15 @@ def test_files_land_under_destination(bucket, tmp_path):
     fetch_database("bkt", ["assets/a"], str(tmp_path))
     assert (tmp_path / "assets/a/annotation.yaml").read_bytes() == b"a: 1"
     assert (tmp_path / "assets/a/model.obj").read_bytes() == b"obj-data"
+
+
+def test_a_silent_store_fails_the_download(bucket, tmp_path, monkeypatch):
+    bucket.put("bkt", "assets/a/model.obj", b"obj-data")
+    bucket.silent.add("assets/a/model.obj")
+    monkeypatch.setattr(fetch, "READ_TIMEOUT_S", 0.2)
+    with pytest.raises(StoreError, match="sent nothing"):
+        fetch_database("bkt", ["assets/a"], str(tmp_path))
+    assert not (tmp_path / "assets/a/model.obj").exists()
 
 
 def test_folder_source_download_lands_without_the_folder(store, tmp_path):

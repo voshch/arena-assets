@@ -29,6 +29,7 @@ BUCKETS = ("arena-public", "arena-internal")
 LEGACY_BUCKET = "public"
 INDEX_FORMAT = 1
 MAX_UPLOAD = 4 << 30
+READ_TIMEOUT_S = 60.0
 TOKEN_HINT = "set ARENA_ASSETS_TOKEN or log in with 'gcloud auth login'"
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 ROOT = Path(__file__).resolve().parents[3]
@@ -208,13 +209,18 @@ class Bucket:
                 self.token = resolve_token()
             return self.token
 
-    def _urlopen(self, url: str, token: str | None, **kwargs: typing.Any) -> http.client.HTTPResponse:
+    def _urlopen(self, url: str, token: str | None, timeout: float | None = None, **kwargs: typing.Any) -> http.client.HTTPResponse:
         try:
-            return urllib.request.urlopen(self._request(url, token, **kwargs))
+            return urllib.request.urlopen(self._request(url, token, **kwargs), timeout=timeout)
+        except TimeoutError:
+            raise self._silent() from None
         except urllib.error.URLError as e:
             if isinstance(e, urllib.error.HTTPError):
                 raise
             raise StoreError(f"cannot reach the asset store at {self._base}: {e.reason}") from None
+
+    def _silent(self) -> StoreError:
+        return StoreError(f"the asset store at {self._base} sent nothing for {READ_TIMEOUT_S:.0f} s")
 
     def _what(self, url: str, method: str) -> str:
         return f"{method} {self.bucket}/{urllib.parse.unquote(url.removeprefix(f'{self._base}/{self.bucket}/'))}"
@@ -236,7 +242,7 @@ class Bucket:
         what = self._what(url, kwargs.get("method", "GET"))
         token = self.token
         try:
-            return self._urlopen(url, token, **kwargs)
+            return self._urlopen(url, token, timeout=READ_TIMEOUT_S, **kwargs)
         except urllib.error.HTTPError as e:
             if e.code not in (401, 403):
                 raise
@@ -247,7 +253,7 @@ class Bucket:
             except StoreError:
                 raise self._refused(e, what, None) from None
         try:
-            return self._urlopen(url, token, **kwargs)
+            return self._urlopen(url, token, timeout=READ_TIMEOUT_S, **kwargs)
         except urllib.error.HTTPError as e:
             if e.code not in (401, 403):
                 raise
@@ -396,9 +402,12 @@ class Bucket:
             raise StoreError(f"GET {self.name}/{name}: {e.code} {_reason(e)}", status=e.code) from None
         size = 0
         with resp, open(part, "ab" if resp.status == 206 else "wb") as f:
-            while chunk := resp.read(1 << 20):
-                f.write(chunk)
-                size += len(chunk)
+            try:
+                while chunk := resp.read(1 << 20):
+                    f.write(chunk)
+                    size += len(chunk)
+            except TimeoutError:
+                raise self._silent() from None
         return size
 
     def download(self, name: str, local_path: str) -> int:

@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import http.server
 import json
+import time
 import urllib.parse
 
 
@@ -14,6 +15,7 @@ class Store(http.server.ThreadingHTTPServer):
         self.tokens: dict[str, str] = {}
         self.owners: dict[tuple[str, str], str] = {}
         self.failing: set[str] = set()
+        self.silent: set[str] = set()
         self.generation = 0
         self.index_format: int | None = None
         self.requests: list[tuple[str, str, email.message.Message]] = []
@@ -71,6 +73,13 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
             return
         if name in self.server.failing:
             self._error(500, "broken")
+            return
+        if name in self.server.silent:
+            self.send_response(200)
+            self.send_header("Content-Length", "8")
+            self.end_headers()
+            time.sleep(2)
+            self.close_connection = True
             return
         if name == "index.json":
             etag = f'"{bucket}-{self.server.generation}"'

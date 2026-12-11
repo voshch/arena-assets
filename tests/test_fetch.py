@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from arena_assets.impl import fetch
@@ -31,6 +33,17 @@ def test_a_silent_store_fails_the_download(bucket, tmp_path, monkeypatch):
     with pytest.raises(StoreError, match="sent nothing"):
         fetch_database("bkt", ["assets/a"], str(tmp_path))
     assert not (tmp_path / "assets/a/model.obj").exists()
+
+
+def test_parallel_downloads_of_a_file_transfer_it_once(bucket, tmp_path):
+    data = bytes(range(256)) * 4096
+    bucket.put("bkt", "assets/a/model.obj", data)
+    with ThreadPoolExecutor(8) as pool:
+        for future in [pool.submit(Bucket("bkt").download, "assets/a/model.obj", str(tmp_path / "model.obj")) for _ in range(8)]:
+            future.result()
+    assert (tmp_path / "model.obj").read_bytes() == data
+    assert downloads(bucket) == ["assets/a/model.obj"]
+    assert [path.name for path in tmp_path.glob("model.obj*")] == ["model.obj"]
 
 
 def test_folder_source_download_lands_without_the_folder(store, tmp_path):

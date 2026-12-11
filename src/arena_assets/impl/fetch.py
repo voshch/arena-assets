@@ -1,5 +1,6 @@
 import configparser
 import contextlib
+import fcntl
 import functools
 import gzip
 import hashlib
@@ -160,6 +161,22 @@ def sha256_of(path: str) -> str:
         while chunk := f.read(1 << 20):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+@contextlib.contextmanager
+def _claimed(part: str) -> typing.Iterator[None]:
+    """Hold the partial file *part* against every other download of it."""
+    while True:
+        with open(part, "ab") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            if not (os.path.exists(part) and os.path.samestat(os.fstat(f.fileno()), os.stat(part))):
+                continue
+            try:
+                yield
+            finally:
+                if os.path.exists(part) and os.path.getsize(part) == 0:
+                    os.remove(part)
+            return
 
 
 def outermost(assets: typing.Iterable[str]) -> list[str]:
@@ -416,15 +433,18 @@ class Bucket:
         part = f"{local_path}.part"
         received = 0
         expected = actual = None
-        for _ in range(2):
-            received += self._receive(name, part)
-            expected = self.objects().get(name, {}).get("sha256")
-            actual = sha256_of(part)
-            if expected is None or actual == expected:
-                os.replace(part, local_path)
-                return received
-            os.remove(part)
-            self._refresh()
+        with _claimed(part):
+            if os.path.exists(local_path) and sha256_of(local_path) == self.objects().get(name, {}).get("sha256"):
+                return 0
+            for _ in range(2):
+                received += self._receive(name, part)
+                expected = self.objects().get(name, {}).get("sha256")
+                actual = sha256_of(part)
+                if expected is None or actual == expected:
+                    os.replace(part, local_path)
+                    return received
+                os.truncate(part, 0)
+                self._refresh()
         raise StoreError(f"{name}: downloaded sha256 {actual} does not match the index's {expected}")
 
     def upload(self, local_path: str, name: str, sha256: str | None = None, overwrite: bool = True) -> int:

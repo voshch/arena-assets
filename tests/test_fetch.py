@@ -46,6 +46,18 @@ def test_parallel_downloads_of_a_file_transfer_it_once(bucket, tmp_path):
     assert [path.name for path in tmp_path.glob("model.obj*")] == ["model.obj"]
 
 
+def test_parallel_downloads_survive_each_other_finishing(bucket, tmp_path):
+    names = [f"assets/a/{i}.obj" for i in range(60)]
+    for name in names:
+        bucket.put("bkt", name, b"x" * 64)
+    with ThreadPoolExecutor(8) as pool:
+        for name in names:
+            for future in [pool.submit(Bucket("bkt").download, name, str(tmp_path / name)) for _ in range(8)]:
+                future.result()
+    assert sorted(downloads(bucket)) == sorted(names)
+    assert sorted(path.name for path in (tmp_path / "assets/a").iterdir()) == sorted(name.rsplit("/", 1)[1] for name in names)
+
+
 def test_folder_source_download_lands_without_the_folder(store, tmp_path):
     initialize(silent=True)
     store.put("arena-public", "worlds/w1/world.yaml", b"w")

@@ -163,18 +163,26 @@ def sha256_of(path: str) -> str:
     return digest.hexdigest()
 
 
+def _is_file(f: typing.IO[bytes], path: str) -> bool:
+    """Whether *path* still names the open file *f*."""
+    try:
+        return os.path.samestat(os.fstat(f.fileno()), os.stat(path))
+    except FileNotFoundError:
+        return False
+
+
 @contextlib.contextmanager
 def _claimed(part: str) -> typing.Iterator[None]:
     """Hold the partial file *part* against every other download of it."""
     while True:
         with open(part, "ab") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
-            if not (os.path.exists(part) and os.path.samestat(os.fstat(f.fileno()), os.stat(part))):
+            if not _is_file(f, part):
                 continue
             try:
                 yield
             finally:
-                if os.path.exists(part) and os.path.getsize(part) == 0:
+                if _is_file(f, part) and os.path.getsize(part) == 0:
                     os.remove(part)
             return
 

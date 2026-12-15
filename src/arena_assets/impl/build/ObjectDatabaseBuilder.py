@@ -527,7 +527,7 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                 annotation.lights = extracted
 
             if articulation is not None:
-                written = link_bundles.finish(dest, annotation.name, self._target_path(annotation).as_posix(), articulation, link_boxes)
+                written = link_bundles.finish(dest, annotation.name, self._target_path(annotation).as_posix(), articulation, link_boxes, annotation.mass)
                 try:
                     annotation.articulation = attrs.evolve(articulation, swept=articulation.sweep(link_boxes))
                 except ValueError as e:
@@ -560,10 +560,12 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
 
     @staticmethod
     def _built_articulation(annotation: ObjectAnnotation, rectified: np.ndarray) -> Articulation | None:
-        """The source articulation carried into the built frame."""
+        """The source articulation carried into the built frame, refused when the object's mass does not exceed its links' masses."""
         if annotation.articulation is None:
             return None
         try:
+            if annotation.mass is not None:
+                annotation.articulation.with_total(annotation.mass)
             return annotation.articulation.transformed(rectified)
         except ValueError as e:
             raise ArticulationError(str(e)) from None

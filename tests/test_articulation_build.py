@@ -392,6 +392,28 @@ def test_listed_link_masses_reach_the_urdf_and_usd_and_the_rest_weigh_one_kg(tmp
     assert {link: UsdPhysics.MassAPI(stage.GetPrimAtPath(f"/cabinet/{link}")).GetMassAttr().Get() for link in expected} == pytest.approx(expected)
 
 
+def test_an_object_mass_weighs_the_urdf_root_with_what_the_listed_links_leave(tmp_path):
+    from arena_assets.impl.articulation import LINK_MASS, finish, link_dir
+    from arena_simulation_setup.utils.articulation import structure_articulation
+
+    articulation = structure_articulation({**ARTICULATION, "masses": {"door": 4.0, "drawer": 2.5}})
+    assert articulation is not None
+    link_dir(tmp_path, "door").mkdir(parents=True)
+    written = finish(tmp_path, "cabinet", "Object/cabinet", articulation, {"door": BUILT_BOXES["door"]}, 10.0)
+    links = {link.get("name"): float(link.find("inertial/mass").get("value")) for link in ET.parse(written[0]).getroot().findall("link")}
+    assert links == {"cabinet": 3.5, "door": 4.0, "slider": LINK_MASS, "drawer": 2.5, "plate": LINK_MASS}
+
+
+@pytest.mark.parametrize("mass", [6.5, 5.0])
+def test_the_build_refuses_an_object_mass_not_larger_than_its_listed_links(mass):
+    from arena_assets.impl.articulation import ArticulationError
+    from arena_assets.impl.build.ObjectDatabaseBuilder import ObjectAnnotation, ObjectDatabaseBuilder
+
+    annotation = ObjectAnnotation(name="cabinet", path="Object/cabinet", articulation={**ARTICULATION, "masses": {"door": 4.0, "drawer": 2.5}}, mass=mass)
+    with pytest.raises(ArticulationError, match="must be larger than its links' masses, 6.5 kg"):
+        ObjectDatabaseBuilder._built_articulation(annotation, np.eye(4))
+
+
 def test_authored_joint_physics_and_materials_survive_the_urdf_and_a_usd_round_trip(tmp_path):
     from pxr import Usd, UsdPhysics, UsdShade
 

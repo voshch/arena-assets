@@ -248,8 +248,10 @@ def write_link_annotation(bundle: Path, link: str, path: str, box: Box) -> None:
     (bundle / ANNOTATION_NAME).write_text(yaml.safe_dump({"name": link, "path": path, "bounding_box": [list(side) for side in box]}))
 
 
-def finish(bundle: Path, name: str, path: str, articulation: Articulation, boxes: Mapping[str, Box]) -> list[Path]:
-    """Annotate and collide the exported link bundles, then write the URDF and, when the links have a USD model, the articulated USD; return the files written."""
+def finish(bundle: Path, name: str, path: str, articulation: Articulation, boxes: Mapping[str, Box], mass: float | None = None) -> list[Path]:
+    """Annotate and collide the exported link bundles, then write the URDF and, when the links have a USD model, the articulated USD, the root weighing what the links leave of the object's `mass`; return the files written."""
+    if mass is not None:
+        articulation = articulation.with_total(mass)
     references: dict[str, str] = {}
     for link, box in boxes.items():
         directory = link_dir(bundle, link)

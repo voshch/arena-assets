@@ -84,7 +84,11 @@ def link_frames(articulation: Articulation) -> dict[str, np.ndarray]:
     return frames
 
 
-def _inertial(link: ET.Element, box: Box | None, frame: np.ndarray) -> None:
+def link_mass(articulation: Articulation, link: str) -> float:
+    return articulation.masses.get(link, LINK_MASS)
+
+
+def _inertial(link: ET.Element, box: Box | None, frame: np.ndarray, mass: float) -> None:
     inertial = ET.SubElement(link, "inertial")
     if box is None:
         center = np.zeros(3)
@@ -93,14 +97,14 @@ def _inertial(link: ET.Element, box: Box | None, frame: np.ndarray) -> None:
         low, high = np.array(box, dtype=np.float64).T
         center = (low + high) / 2 - frame
         x, y, z = (high - low) ** 2
-        moments = tuple(max(LINK_MASS / 12 * (a + b), MIN_INERTIA) for a, b in ((y, z), (x, z), (x, y)))
+        moments = tuple(max(mass / 12 * (a + b), MIN_INERTIA) for a, b in ((y, z), (x, z), (x, y)))
     ET.SubElement(inertial, "origin", xyz=_vector(center), rpy="0 0 0")
-    ET.SubElement(inertial, "mass", value=_number(LINK_MASS))
+    ET.SubElement(inertial, "mass", value=_number(mass))
     ET.SubElement(inertial, "inertia", ixx=_number(moments[0]), ixy="0", ixz="0", iyy=_number(moments[1]), iyz="0", izz=_number(moments[2]))
 
 
 def write_urdf(path: Path, name: str, articulation: Articulation, boxes: Mapping[str, Box]) -> None:
-    """URDF of the articulation over the link OBJ meshes, link frames at their parent joints, a 1 kg box inertia per link, authored dry friction and damping as joint dynamics."""
+    """URDF of the articulation over the link OBJ meshes, link frames at their parent joints, a box inertia per link of its authored mass or 1 kg, authored dry friction and damping as joint dynamics."""
     from arena_simulation_setup.utils.articulation import JointType
 
     frames = link_frames(articulation)
@@ -108,7 +112,7 @@ def write_urdf(path: Path, name: str, articulation: Articulation, boxes: Mapping
     for link_name in articulation.links:
         link = ET.SubElement(robot, "link", name=link_name)
         box = boxes.get(link_name)
-        _inertial(link, box, frames[link_name])
+        _inertial(link, box, frames[link_name], link_mass(articulation, link_name))
         if box is None:
             continue
         for tag in ("visual", "collision"):
@@ -162,7 +166,7 @@ def write_usd(path: Path, name: str, articulation: Articulation, references: Map
         if link in references:
             prim.GetReferences().AddReference(references[link])
         UsdPhysics.RigidBodyAPI.Apply(prim)
-        UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(LINK_MASS)
+        UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(link_mass(articulation, link))
         bodies[link] = prim.GetPath()
         if (material := articulation.materials.get(link)) is not None:
             _bind_material(stage, prim, material)

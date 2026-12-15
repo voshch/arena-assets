@@ -372,6 +372,26 @@ def test_build_puts_each_light_on_the_link_its_node_sits_under(blender, tmp_path
     assert [light["link"] for light in converter.unstructure(built)["lights"]] == ["cabinet", "door"]
 
 
+def test_listed_link_masses_reach_the_urdf_and_usd_and_the_rest_weigh_one_kg(tmp_path):
+    from pxr import Usd, UsdPhysics
+
+    from arena_assets.impl.articulation import LINK_MASS, write_urdf, write_usd
+    from arena_simulation_setup.utils.articulation import structure_articulation
+
+    articulation = structure_articulation({**ARTICULATION, "masses": {"door": 4.0, "drawer": 2.5}})
+    assert articulation is not None
+    expected = {"cabinet": LINK_MASS, "door": 4.0, "slider": LINK_MASS, "drawer": 2.5, "plate": LINK_MASS}
+    write_urdf(tmp_path / "cabinet.urdf", "cabinet", articulation, {"door": BUILT_BOXES["door"]})
+    links = {link.get("name"): link.find("inertial") for link in ET.parse(tmp_path / "cabinet.urdf").getroot().findall("link")}
+    assert {name: float(inertial.find("mass").get("value")) for name, inertial in links.items()} == expected
+    (low_x, high_x), (low_y, high_y), (low_z, high_z) = BUILT_BOXES["door"]
+    assert float(links["door"].find("inertia").get("izz")) == pytest.approx(4.0 / 12 * ((high_x - low_x) ** 2 + (high_y - low_y) ** 2))
+    path = tmp_path / "cabinet.articulated.usda"
+    write_usd(path, "cabinet", articulation, {})
+    stage = Usd.Stage.Open(str(path))
+    assert {link: UsdPhysics.MassAPI(stage.GetPrimAtPath(f"/cabinet/{link}")).GetMassAttr().Get() for link in expected} == pytest.approx(expected)
+
+
 def test_authored_joint_physics_and_materials_survive_the_urdf_and_a_usd_round_trip(tmp_path):
     from pxr import Usd, UsdPhysics, UsdShade
 

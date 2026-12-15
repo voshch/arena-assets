@@ -14,6 +14,7 @@ import yaml
 from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdPhysics, UsdShade
 
 from arena_assets.impl import ANNOTATION_NAME, collider
+from arena_assets.utils.mesh_io import read_mesh
 
 if typing.TYPE_CHECKING:
     from arena_simulation_setup.utils.articulation import Articulation, Box, Dynamics, Material
@@ -59,6 +60,21 @@ def link_formats(formats: Iterable[str]) -> list[str]:
 
 def urdf_mesh(link: str) -> str:
     return f"{LINKS}/{link}/{link}.obj/{link}.obj"
+
+
+def obj_to_model(points: np.ndarray) -> np.ndarray:
+    """Vertices of a Y-up OBJ in the Z-up model frame."""
+    roll = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(OBJ_TO_MODEL_RPY[0]), -math.sin(OBJ_TO_MODEL_RPY[0])], [0.0, math.sin(OBJ_TO_MODEL_RPY[0]), math.cos(OBJ_TO_MODEL_RPY[0])]])
+    return points @ roll.T
+
+
+def link_mesh(bundle: Path, link: str) -> tuple[np.ndarray, np.ndarray] | None:
+    """Vertices in the model frame at rest and triangles of a link's exported OBJ, None when the bundle has none."""
+    path = bundle / urdf_mesh(link)
+    if not path.is_file():
+        return None
+    points, triangles = read_mesh(path)
+    return obj_to_model(points), triangles
 
 
 def clear(bundle: Path, name: str) -> None:

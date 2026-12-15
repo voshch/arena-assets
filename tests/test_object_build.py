@@ -236,7 +236,7 @@ def test_build_gives_sit_slots_the_seat_height(blender, tmp_path):
     built = builder.process_entity(builder.read_annotation_file(source), dest)
 
     assert built is not None
-    annotated, placed = (slot.unstructure() for slot in built.affordances["sit"])
+    annotated, placed = (slot.unstructure() for slot in built.affordances.sit)
     assert annotated == {"bbox": [[-0.2, 0.2], [-0.2, 0.2], [0.0, 0.45]], "yaw": "-y"}
     assert placed["bbox"][2] == [0.0, 0.45]
     assert placed["yaw"] == "+x"

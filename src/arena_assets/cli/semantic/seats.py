@@ -1,6 +1,5 @@
 """Sit slot proposals from Gemini and their merge into source annotations."""
 
-import enum
 import json
 from pathlib import Path
 
@@ -11,25 +10,9 @@ from arena_assets.semantic import seats
 from arena_assets.utils.geom import BoundingBox
 
 from ..utils import safe_echo
+from .common import Thinking, fail, name_pass, read_proposals, usage
 
-NAMES_PER_REQUEST = 50
-
-
-class Thinking(enum.StrEnum):
-    MINIMAL = "minimal"
-    LOW = "low"
-    MEDIUM = "medium"
-    HIGH = "high"
-
-
-def _fail(message: str) -> typer.Exit:
-    typer.echo(f"arena-assets semantic seats: {message}", err=True)
-    return typer.Exit(1)
-
-
-def _usage(gemini: seats.Gemini) -> str:
-    usage = gemini.usage
-    return f"{usage['requests']} requests, {usage['input']} input, {usage['output']} output and {usage['thinking']} thinking tokens (thinking is billed as output)"
+GROUP = "seats"
 
 
 def _built(renders: Path, asset: str) -> tuple[BoundingBox, Path, Path] | None:
@@ -38,11 +21,6 @@ def _built(renders: Path, asset: str) -> tuple[BoundingBox, Path, Path] | None:
     if not (annotation.is_file() and topdown.is_file() and thumb.is_file()):
         return None
     return BoundingBox(yaml.safe_load(annotation.read_text())["bounding_box"]), topdown, thumb
-
-
-def _describe(asset: str, path: Path) -> str:
-    data = yaml.safe_load(path.read_text()) or {}
-    return f"{asset}: {data.get('desc', '')}"
 
 
 def propose_command(
@@ -58,34 +36,17 @@ def propose_command(
     """Ask Gemini which objects are for sitting and where their sit slots are, writing proposals for review. Needs GEMINI_API_KEY and arena_assets[vlm]."""
     files = seats.object_annotations(source)
     if unknown := [asset for asset in only if asset not in files]:
-        raise _fail(f"no source annotation for {', '.join(unknown)} under {source}, asset paths look like {next(iter(files), 'Residential/Object/Sofa_B')}")
-    if not out.parent.is_dir():
-        raise _fail(f"--out {out} is in a missing directory, create {out.parent} first")
-    try:
-        proposals = (yaml.safe_load(out.read_text()) or {}) if out.is_file() else {}
-    except yaml.YAMLError as e:
-        raise _fail(f"--out {out} exists but is not YAML ({e}), pass a new file or a proposals file 'propose' wrote") from None
-    if not isinstance(proposals, dict):
-        raise _fail(f"--out {out} exists but does not map asset paths to sit slots, pass a new file or a proposals file 'propose' wrote")
+        raise fail(GROUP, f"no source annotation for {', '.join(unknown)} under {source}, asset paths look like {next(iter(files), 'Residential/Object/Sofa_B')}")
+    proposals = read_proposals(GROUP, out, "sit slots")
     try:
         gemini = seats.Gemini(model, thinking.value)
     except RuntimeError as e:
-        raise _fail(str(e)) from None
+        raise fail(GROUP, str(e)) from None
 
     if only:
         candidates = list(only)
     else:
-        sittable: set[str] = set()
-        assets = list(files)
-        for start in range(0, len(assets), NAMES_PER_REQUEST):
-            batch = assets[start : start + NAMES_PER_REQUEST]
-            listing = "\n".join(_describe(asset, files[asset]) for asset in batch)
-            try:
-                answer = gemini.ask([seats.NAMES_PROMPT, listing], seats.NAMES_SCHEMA)
-            except Exception as e:
-                raise _fail(f"name pass request for objects {start + 1} to {start + len(batch)} of {len(assets)} failed, {e!r}. Check GEMINI_API_KEY, --model and the quota, or pass --only to skip the name pass") from None
-            sittable |= seats.parse_sittable(answer, batch)
-        candidates = sorted(sittable)
+        candidates = sorted(name_pass(gemini, GROUP, seats.NAMES_PROMPT, seats.NAMES_SCHEMA, seats.parse_sittable, list(files), files, "pass --only"))
         safe_echo(f"name pass: {len(candidates)} of {len(files)} objects are for sitting", ctx)
 
     example = seats.load_example()
@@ -117,14 +78,14 @@ def propose_command(
                 error = e
                 safe_echo(f"{asset}: dropped an answer, {e!r}", ctx)
         if not answers:
-            safe_echo(_usage(gemini), ctx)
-            raise _fail(f"{asset}: all {samples} answers failed, last {error!r}. {len(proposed)} proposals of this run are saved in {out}. Check GEMINI_API_KEY, --model and the quota, then rerun with --only for the remaining assets")
+            safe_echo(usage(gemini), ctx)
+            raise fail(GROUP, f"{asset}: all {samples} answers failed, last {error!r}. {len(proposed)} proposals of this run are saved in {out}. Check GEMINI_API_KEY, --model and the quota, then rerun with --only for the remaining assets")
         proposals[asset] = [slot.as_annotation() for slot in seats.consensus(answers)]
         seats.write_atomic(out, seats.dump_yaml(proposals))
         proposed.append(asset)
         safe_echo(f"{asset}: {len(proposals[asset])} slots", ctx)
 
-    safe_echo(_usage(gemini), ctx)
+    safe_echo(usage(gemini), ctx)
     if missing:
         safe_echo(f"{len(missing)} candidates have no previews under {renders}, build them with -o previews: {', '.join(missing)}", ctx)
     safe_echo(f"wrote {len(proposed)} proposals to {out}, review them, then run: arena-assets semantic seats apply {out} {source}", ctx)
@@ -139,11 +100,11 @@ def apply_command(
     """Write reviewed sit slot proposals into the source annotation.yaml files."""
     data = yaml.safe_load(proposals.read_text()) or {}
     if not isinstance(data, dict):
-        raise _fail(f"{proposals} must map asset paths to lists of slots, as 'propose' writes it")
+        raise fail(GROUP, f"{proposals} must map asset paths to lists of slots, as 'propose' writes it")
     try:
         written, skipped = seats.apply_proposals(data, source, overwrite=overwrite)
     except ValueError as e:
-        raise _fail(f"{e}. Nothing was written, fix {proposals} and rerun") from None
+        raise fail(GROUP, f"{e}. Nothing was written, fix {proposals} and rerun") from None
     safe_echo(f"wrote sit slots into {len(written)} annotations, skipped {len(skipped)}" + (f" (existing slots kept, pass --overwrite to replace them, or no source annotation): {', '.join(skipped)}" if skipped else ""), ctx)
 
 

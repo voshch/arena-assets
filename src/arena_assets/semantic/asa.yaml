@@ -50,7 +50,7 @@ facets:
     cardinality: multi
     open: true
     embed: true
-    values: [lie, see, sit, touch]
+    values: [lie, place, see, sit, touch]
 
   color:
     applies: [object, material]

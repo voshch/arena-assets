@@ -111,3 +111,19 @@ def test_structures_yaml_with_unknown_keys():
     assert annotation.tags == ["office"]
     assert annotation.face is Face.POS_X
     assert annotation.asa == 0
+
+
+def test_mass_round_trips_through_metadata_and_yaml_and_is_left_out_when_absent():
+    import attrs
+
+    loose = attrs.evolve(make_annotation(), mass=0.5)
+    assert ObjectAnnotation.from_metadata(loose.as_metadata).mass == 0.5
+    assert converter.unstructure(loose)["mass"] == 0.5
+    assert "mass" not in converter.unstructure(make_annotation())
+    assert ObjectAnnotation.from_metadata(make_annotation().as_metadata).mass is None
+
+
+@pytest.mark.parametrize("mass", [0.0, -1.0])
+def test_mass_that_is_no_positive_number_is_refused(mass):
+    with pytest.raises(ValueError, match="mass"):
+        ObjectAnnotation(name="Cube", path="objects/cube", mass=mass)

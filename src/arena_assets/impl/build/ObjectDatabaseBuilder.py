@@ -236,6 +236,7 @@ class ObjectAnnotation(SpatialAnnotation):
     collider: str = ""
     affordances: Affordances = attrs.field(factory=dict, converter=structure_affordances)
     articulation: Articulation | None = attrs.field(default=None, converter=structure_articulation)
+    mass: float | None = attrs.field(default=None, converter=attrs.converters.optional(float), validator=attrs.validators.optional(attrs.validators.gt(0.0)))
 
     def query_affordance(self, kind: AffordanceKind | str, slot: int = 0) -> AffordanceSlot:
         from arena_simulation_setup.utils.affordance import affordance_kind
@@ -267,6 +268,8 @@ class ObjectAnnotation(SpatialAnnotation):
         if self.affordances:
             metadata["affordances"] = json.dumps(unstructure_affordances(self.affordances))
         metadata["articulated"] = self.articulation is not None
+        if self.mass is not None:
+            metadata["mass"] = self.mass
         if self.articulation is not None:
             metadata["articulation"] = json.dumps(unstructure_articulation(self.articulation))
         return metadata
@@ -277,6 +280,8 @@ class ObjectAnnotation(SpatialAnnotation):
         if lights := metadata.get("lights"):
             annotation.lights = json.loads(lights)
         annotation.collider = metadata.get("collider", "")
+        if (mass := metadata.get("mass")) is not None:
+            annotation.mass = float(mass)
         if affordances := metadata.get("affordances"):
             try:
                 annotation.affordances = json.loads(affordances)
@@ -348,7 +353,7 @@ converter.register_unstructure_hook(ObjectLight, make_dict_unstructure_fn(Object
 converter.register_structure_hook(ObjectAnnotation, make_dict_structure_fn(ObjectAnnotation, converter, _cattrs_detailed_validation=False))
 converter.register_unstructure_hook(
     ObjectAnnotation,
-    make_dict_unstructure_fn(ObjectAnnotation, converter, lights=override(omit_if_default=True), collider=override(omit_if_default=True), affordances=override(omit_if_default=True, unstruct_hook=unstructure_affordances), articulation=override(omit_if_default=True, unstruct_hook=unstructure_articulation)),
+    make_dict_unstructure_fn(ObjectAnnotation, converter, lights=override(omit_if_default=True), collider=override(omit_if_default=True), affordances=override(omit_if_default=True, unstruct_hook=unstructure_affordances), articulation=override(omit_if_default=True, unstruct_hook=unstructure_articulation), mass=override(omit_if_default=True)),
 )
 
 
@@ -522,7 +527,7 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                 annotation.lights = extracted
 
             if articulation is not None:
-                written = link_bundles.finish(dest, annotation.name, self._target_path(annotation).as_posix(), articulation, link_boxes)
+                written = link_bundles.finish(dest, annotation.name, self._target_path(annotation).as_posix(), articulation, link_boxes, annotation.mass)
                 try:
                     annotation.articulation = attrs.evolve(articulation, swept=articulation.sweep(link_boxes))
                 except ValueError as e:
@@ -555,10 +560,12 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
 
     @staticmethod
     def _built_articulation(annotation: ObjectAnnotation, rectified: np.ndarray) -> Articulation | None:
-        """The source articulation carried into the built frame."""
+        """The source articulation carried into the built frame, refused when the object's mass does not exceed its links' masses."""
         if annotation.articulation is None:
             return None
         try:
+            if annotation.mass is not None:
+                annotation.articulation.with_total(annotation.mass)
             return annotation.articulation.transformed(rectified)
         except ValueError as e:
             raise ArticulationError(str(e)) from None

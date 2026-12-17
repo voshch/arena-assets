@@ -29,14 +29,14 @@ def sofa() -> ObjectAnnotation:
 
 
 def test_structures_slots_with_axes_and_lists():
-    slots = sofa().affordances["sit"]
+    slots = sofa().affordances.sit
     assert len(slots) == 5
     assert slots[0].facing.yaws == pytest.approx([-math.pi / 2])
     assert slots[4].facing.serialize() == ["-x", "+x", "-y"]
 
 
 def test_unbuilt_slot_bbox_has_no_z_range():
-    assert sofa().affordances["sit"][0].bbox[2] == (0.0, 0.0)
+    assert sofa().affordances.sit[0].bbox[2] == (0.0, 0.0)
 
 
 def test_unstructure_keeps_source_form():
@@ -57,7 +57,7 @@ def test_annotation_without_affordances_omits_them():
 
 
 def test_rejects_unknown_affordance():
-    with pytest.raises(ValueError, match="unknown affordance 'fly', known: sit"):
+    with pytest.raises(ValueError, match="unknown affordance 'fly', known: sit, place"):
         converter.structure({"name": "Box", "path": "Object/Box", "affordances": {"fly": []}}, ObjectAnnotation)
 
 

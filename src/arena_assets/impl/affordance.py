@@ -8,14 +8,17 @@ from collections.abc import Iterable, Mapping
 if typing.TYPE_CHECKING:
     from arena_simulation_setup.utils.affordance import Affordances
 else:
-    Affordances = dict[str, list[typing.Any]]
+    Affordances = typing.Any
 
 
-def structure_affordances(value: Mapping[str, Iterable[typing.Any]] | None) -> Affordances:
-    if not value:
-        return {}
-    from arena_simulation_setup.utils.affordance import structure_affordances as structure
-
+def structure_affordances(value: Affordances | Mapping[str, Iterable[typing.Any] | None] | None) -> Affordances:
+    """The affordances record of an annotation, an empty block standing in as a falsy dict where arena_simulation_setup is absent."""
+    try:
+        from arena_simulation_setup.utils.affordance import structure_affordances as structure
+    except ModuleNotFoundError as e:
+        if e.name != "arena_simulation_setup" or value:
+            raise
+        return typing.cast("Affordances", {})
     return structure(value)
 
 

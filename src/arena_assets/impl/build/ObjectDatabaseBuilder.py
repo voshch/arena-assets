@@ -7,7 +7,7 @@ import os
 import shutil
 import tempfile
 import typing
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import attrs
@@ -19,9 +19,9 @@ from arena_assets import semantic
 from arena_assets.impl import ANNOTATION_NAME, AssetType, Face, SpatialAnnotation, collider, converter
 from arena_assets.impl import articulation as link_bundles
 from arena_assets.impl.affordance import Affordances, structure_affordances, unstructure_affordances
-from arena_assets.impl.articulation import Articulation, ArticulationError, structure_articulation, unstructure_articulation
+from arena_assets.impl.articulation import Articulation, ArticulationError, link_mesh, structure_articulation, unstructure_articulation
 from arena_assets.utils import ModelConverter
-from arena_assets.utils.affordance import SEAT_FALLBACK, SEAT_SIZE, largest_seat, surface_z
+from arena_assets.utils.affordance import SEAT_FALLBACK, SEAT_SIZE, capped_at_link, largest_seat, place_volumes, surface_z
 from arena_assets.utils.geom import BoundingBox
 from arena_assets.utils.logging import get_logger
 from arena_assets.utils.mesh_io import read_mesh
@@ -33,7 +33,7 @@ from arena_assets.utils.ModelConverter.UsdBaker import UsdBaker
 from . import DatabaseBuilder, OptionRegistry, OverwriteMode
 
 if typing.TYPE_CHECKING:
-    from arena_simulation_setup.utils.affordance import AffordanceKind, AffordanceSlot, Box, Footprint, Slot
+    from arena_simulation_setup.utils.affordance import AffordanceKind, AffordanceSlot, Box, Footprint, Slot, Volume
     from arena_simulation_setup.utils.articulation import Box as LinkBox
 
 logger = get_logger("build.object")
@@ -190,7 +190,60 @@ def place_slot(slot: Slot, points: np.ndarray, triangles: np.ndarray, bounding_b
 
 
 def place_slots(annotation: ObjectAnnotation, points: np.ndarray, triangles: np.ndarray, bounding_box: BoundingBox, *, recompute: bool) -> Affordances:
-    return {kind: [place_slot(slot, points, triangles, bounding_box, annotation.face, recompute=recompute, label=f"{annotation.path} {kind} slot {index}") for index, slot in enumerate(slots)] for kind, slots in annotation.affordances.items()}
+    sit = [place_slot(slot, points, triangles, bounding_box, annotation.face, recompute=recompute, label=f"{annotation.path} sit slot {index}") for index, slot in enumerate(annotation.affordances.sit)]
+    return attrs.evolve(annotation.affordances, sit=sit)
+
+
+VOLUME_FLOOR_TOLERANCE = 0.02
+
+Mesh = tuple[np.ndarray, np.ndarray]
+
+
+def place_volume(volume: Volume, mesh: Mesh, bounding_box: BoundingBox, *, recompute: bool, label: str) -> list[Volume]:
+    """The volumes found on the mesh inside the volume's xy area, a built volume kept as it is unless recomputing and warned about when no proposed floor lies within 2 cm of its own."""
+    (x_min, x_max), (y_min, y_max), _ = volume.bbox
+    if x_min < bounding_box.min_x or x_max > bounding_box.max_x or y_min < bounding_box.min_y or y_max > bounding_box.max_y:
+        logger.warning("%s bbox %s reaches past the object bbox %s", label, volume.bbox, list(bounding_box))
+    proposals = [capped_at_link(proposal, mesh[0]) if volume.link is not None else proposal for proposal in place_volumes(*mesh, volume.bbox[:2], bounding_box.min_z)]
+    if volume.built and not recompute:
+        nearest = min((abs(proposal.bbox[2][0] - volume.bbox[2][0]) for proposal in proposals), default=None)
+        if nearest is None:
+            logger.warning("%s has no proposed surface under its bbox, keeping its floor %.3f m", label, volume.bbox[2][0])
+        elif nearest > VOLUME_FLOOR_TOLERANCE:
+            logger.warning("%s floor %.3f m is %.3f m from the nearest proposed floor", label, volume.bbox[2][0], nearest)
+        return [volume]
+    if not proposals:
+        logger.warning("%s has no horizontal support under its bbox, it stays unplaced", label)
+        return [volume]
+    return [attrs.evolve(proposal, facing=volume.facing, link=volume.link) for proposal in proposals]
+
+
+def place_volume_list(volumes: Sequence[Volume], meshes: Mapping[str | None, Mesh], bounding_box: BoundingBox, *, recompute: bool, label: str) -> list[Volume]:
+    """The volumes placed on the mesh of their link, those whose link has no mesh in meshes left as they are."""
+    placed: list[Volume] = []
+    for index, volume in enumerate(volumes):
+        mesh = meshes.get(volume.link)
+        if mesh is None:
+            placed.append(volume)
+        else:
+            placed.extend(place_volume(volume, mesh, bounding_box, recompute=recompute, label=f"{label} place volume {index}"))
+    return placed
+
+
+def place_volumes_of(annotation: ObjectAnnotation, meshes: Mapping[str | None, Mesh], bounding_box: BoundingBox, *, recompute: bool) -> Affordances:
+    return attrs.evolve(annotation.affordances, place=place_volume_list(annotation.affordances.place, meshes, bounding_box, recompute=recompute, label=annotation.path))
+
+
+def link_meshes(dest: Path, volumes: Iterable[Volume], label: str) -> dict[str | None, Mesh]:
+    """Model-frame meshes of the links the volumes name, from the link bundles in dest."""
+    meshes: dict[str | None, Mesh] = {}
+    for link in sorted({volume.link for volume in volumes if volume.link is not None}):
+        mesh = link_mesh(dest, link)
+        if mesh is None:
+            logger.warning("%s has no exported mesh for link %s, its volumes stay unplaced, run a model build", label, link)
+        else:
+            meshes[link] = mesh
+    return meshes
 
 
 BUILT_MODEL_FORMATS = ("usdz", "usd", "usdc", "usda", "fbx", "glb", "gltf", "obj", "sdf")
@@ -230,6 +283,21 @@ def carry_slots(slots: list[Slot], built: list[Slot]) -> list[Slot]:
     return carried
 
 
+def _within(inner: Box, outer: Box) -> bool:
+    return all(low >= outer_low - 1e-3 and high <= outer_high + 1e-3 for (low, high), (outer_low, outer_high) in zip(inner[:2], outer[:2], strict=True))
+
+
+def carry_volumes(volumes: list[Volume], built: list[Volume]) -> list[Volume]:
+    """Volumes given the built volumes of an earlier build that lie inside their xy area on the same link, a volume with its own heights kept."""
+    carried: list[Volume] = []
+    taken: set[int] = set()
+    for volume in volumes:
+        children = [] if volume.built else [index for index, other in enumerate(built) if index not in taken and other.built and other.link == volume.link and _within(other.bbox, volume.bbox)]
+        taken.update(children)
+        carried.extend([attrs.evolve(built[index], facing=volume.facing) for index in children] or [volume])
+    return carried
+
+
 @attrs.define
 class ObjectAnnotation(SpatialAnnotation):
     lights: list[ObjectLight] = attrs.field(factory=list, converter=_structure_lights, validator=_unique_names)
@@ -238,25 +306,35 @@ class ObjectAnnotation(SpatialAnnotation):
     articulation: Articulation | None = attrs.field(default=None, converter=structure_articulation)
     mass: float | None = attrs.field(default=None, converter=attrs.converters.optional(float), validator=attrs.validators.optional(attrs.validators.gt(0.0)))
 
+    def __attrs_post_init__(self) -> None:
+        if not self.affordances:
+            return
+        for index, volume in enumerate(self.affordances.place):
+            if volume.link is not None and (self.articulation is None or volume.link not in self.articulation.links):
+                raise ValueError(f"{self.path} place volume {index} names link {volume.link!r}, the asset has {'links ' + ', '.join(self.articulation.links) if self.articulation is not None else 'no articulation'}")
+
     def query_affordance(self, kind: AffordanceKind | str, slot: int = 0) -> AffordanceSlot:
-        from arena_simulation_setup.utils.affordance import affordance_kind
+        from arena_simulation_setup.utils.affordance import AffordanceKind, affordance_kind
 
         try:
             key = affordance_kind(kind)
         except ValueError as e:
             raise KeyError(str(e)) from None
-        if key not in self.affordances:
-            raise KeyError(f"{self.name} has no {key} affordance, it has: {', '.join(self.affordances) or 'none'}")
-        slots = self.affordances[key]
+        if key is not AffordanceKind.SIT:
+            raise KeyError(f"{self.name} {key} volumes are not slots, read affordances.{key}")
+        slots = self.affordances.sit if self.affordances else []
+        if not slots:
+            have = [str(name) for name, entries in ((AffordanceKind.SIT, slots), (AffordanceKind.PLACE, self.affordances.place if self.affordances else [])) if entries]
+            raise KeyError(f"{self.name} has no {key} affordance, it has: {', '.join(have) or 'none'}")
         if not 0 <= slot < len(slots):
             raise KeyError(f"{self.name} has {len(slots)} {key} slots, got slot {slot}")
         return slots[slot].placed(key, slot)
 
     def affordance_slots(self) -> list[AffordanceSlot]:
-        """Placed slots of every kind, the input of AffordanceClaims."""
+        """Placed sit slots, the input of AffordanceClaims."""
         from arena_simulation_setup.utils.affordance import placed_slots
 
-        return placed_slots(self.affordances)
+        return placed_slots(self.affordances) if self.affordances else []
 
     @property
     def as_metadata(self) -> dict:
@@ -390,11 +468,12 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
 
             dest = self.output_path / annotation.path
             built = dest / ANNOTATION_NAME
+            known: list[Volume] = []
             if built.is_file() and not self._recompute_affordances:
                 previous = structure_affordances((yaml.safe_load(built.read_text()) or {}).get("affordances"))
-                for kind, slots in annotation.affordances.items():
-                    annotation.affordances[kind] = carry_slots(slots, previous.get(kind, []))
-            if not self._recompute_affordances and all(slot.bbox is not None and has_z(slot.bbox) for slots in annotation.affordances.values() for slot in slots):
+                known = previous.place
+                annotation.affordances = attrs.evolve(annotation.affordances, sit=carry_slots(annotation.affordances.sit, previous.sit), place=carry_volumes(annotation.affordances.place, previous.place))
+            if not self._recompute_affordances and all(slot.bbox is not None and has_z(slot.bbox) for slot in annotation.affordances.sit) and all(volume.built and volume in known for volume in annotation.affordances.place):
                 return
             model = built_model(dest, annotation.name)
             if model is None:
@@ -407,6 +486,8 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                 logger.warning("%s loaded without meshes, its affordance slots stay unplaced", model)
                 return
             annotation.affordances = place_slots(annotation, points, triangles, bounding_box, recompute=self._recompute_affordances)
+            meshes = {None: (points, triangles), **link_meshes(dest, annotation.affordances.place, annotation.path)}
+            annotation.affordances = place_volumes_of(annotation, meshes, bounding_box, recompute=self._recompute_affordances)
             logger.info("Placed the affordance slots of %s on %s", annotation.path, model)
 
         def carry_articulation(annotation: ObjectAnnotation) -> None:
@@ -483,6 +564,7 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                     if annotation.affordances:
                         points, triangles = _mesh(scan.values[6])
                         annotation.affordances = place_slots(annotation, points, triangles, bounding_box, recompute=self._recompute_affordances)
+                        annotation.affordances = place_volumes_of(annotation, {None: (points, triangles)}, bounding_box, recompute=self._recompute_affordances)
                     if self._previews_enabled:
                         steps.append(("render_perspective", str(dest / f"{annotation.name}_thumb.png"), {"resolution": (512, 512), "theta": math.radians(annotation.face.angle + 30)}))
                         steps.append(("render_topdown", str(dest / f"{annotation.name}_topdown.png"), {"resolution": (512, 512)}))
@@ -511,6 +593,9 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                 logger.warning("ModelConverter: %s", line)
 
             annotation.bounding_box = bounding_box
+
+            if articulation is not None and annotation.affordances and any(volume.link is not None for volume in annotation.affordances.place):
+                annotation.affordances = place_volumes_of(annotation, link_meshes(dest, annotation.affordances.place, annotation.path), bounding_box, recompute=self._recompute_affordances)
 
             for usd in collider.usd_models(dest, annotation.name):
                 collider.collide_visuals(usd)

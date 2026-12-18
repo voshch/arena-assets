@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from arena_assets.importers.articulated import Body, Edge, assemble, merge_obj, opening_states, read_urdf, slug, unique, urdf_articulation, usd_articulation
+from arena_assets.importers.articulated import Body, Edge, assemble, merge_obj, opening_states, read_urdf, role, slug, unique, urdf_articulation, usd_articulation
 from blender_scene import owners, scene, unmatched
 from urdf_item import UP, urdf_item
 
@@ -312,9 +312,39 @@ def test_opening_states_read_side_prefixed_parts_covers_hinges_and_skip_outdoor(
         Joint(name="cover", type="revolute", parent="body", child="cover", limit=[0.0, 0.785]),
         Joint(name="cabinet_hinge_0", type="revolute", parent="body", child="panel", limit=[-2.3, 0.0]),
         Joint(name="flat_rotating_lid_0", type="revolute", parent="body", child="swing", limit=[-1.5708, 1.2]),
+        Joint(name="under", type="prismatic", parent="body", child="under", limit=[0.0, 0.2]),
+        Joint(name="toilet", type="revolute", parent="body", child="toilet", limit=[0.0, 1.6]),
     ]
-    labels = {"left": "revolute_joint_fridge_left fridge_e_leftdoor_84", "down": "fridge_e_leftdrawer_54", "table": "outdoor_table", "cover": "E_cover_1", "cabinet_hinge_0": "cabinet_hinge_0", "flat_rotating_lid_0": "flat_rotating_lid_0"}
-    assert opening_states(joints, labels) == {
-        "closed": {"left": 0.0, "down": -1e-06, "cover": 0.0, "cabinet_hinge_0": 0.0, "flat_rotating_lid_0": 0.0},
-        "open": {"left": -2.27, "down": -0.200001, "cover": 0.785, "cabinet_hinge_0": -2.3, "flat_rotating_lid_0": -1.5708},
+    labels = {
+        "left": "revolute_joint_fridge_left fridge_e_leftdoor_84",
+        "down": "fridge_e_leftdrawer_54",
+        "table": "outdoor_table",
+        "cover": "E_cover_1",
+        "cabinet_hinge_0": "cabinet_hinge_0",
+        "flat_rotating_lid_0": "flat_rotating_lid_0",
+        "under": "PrismaticJoint_bedsidetable_down E_underdrawer_06 underdrawer_06",
+        "toilet": "RevoluteJoint_closestool_1_up E_toiletlid_2 toiletlid_2",
     }
+    assert opening_states(joints, labels) == {
+        "closed": {"left": 0.0, "down": -1e-06, "cover": 0.0, "cabinet_hinge_0": 0.0, "flat_rotating_lid_0": 0.0, "under": 0.0, "toilet": 0.0},
+        "open": {"left": -2.27, "down": -0.200001, "cover": 0.785, "cabinet_hinge_0": -2.3, "flat_rotating_lid_0": -1.5708, "under": 0.2, "toilet": 1.6},
+    }
+
+
+def test_role_reads_parts_fused_to_side_words_and_nouns_and_skips_other_words():
+    labels = {
+        "e_underdrawer_06": "drawer",
+        "e_doorl_18": "door",
+        "e_doorr2_3": "door",
+        "e_toiletlid_2": "lid",
+        "e_openthedoorbelow_3": "door",
+        "e_uppercabinetdoor_4": "door",
+        "e_smalldrawers_5": "drawer",
+        "e_handleleft_26": "handle",
+        "e_doorknob_2": "knob",
+        "revolute_joint_clock001_middle_e_pointer_2": None,
+        "e_sliding_rail_1": None,
+        "outdoor_table": None,
+        "solid_base": None,
+    }
+    assert {label: role(label) for label in labels} == labels

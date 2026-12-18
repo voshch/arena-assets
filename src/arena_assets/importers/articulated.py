@@ -47,9 +47,17 @@ MAPS = ("map_", "bump", "disp", "decal", "refl", "norm")
 
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _OTHER = re.compile(r"[^a-z0-9]+")
-_OPENING = re.compile(r"(?:^|_)(?:left|right|top|bottom|upper|lower|front|back|up|down)?(?:door|drawer|lid|cover|hatch|flap|window|hinge)s?(?=_|\d|$)")
-_OPERATING = re.compile(r"(?:^|_)(?:handle|knob|button|switch|latch|lock)s?(?=_|\d|$)")
-_ROLE = re.compile(r"(?:^|_)(?:left|right|top|bottom|upper|lower|front|back|up|down)?(handle|knob|button|switch|latch|lock|drawer|door|lid|cover|hatch|flap|window|hinge)s?(?=_|\d|$)")
+_SIDE = "left|right|top|bottom|upper|lower|under|middle|mid|front|back|rear|inner|outer|up|down|below|above"
+
+
+def _part(words: str) -> re.Pattern[str]:
+    """A part word in a snake case name, alone or fused to a side word or a noun of four letters or more before it and a side word or `l` or `r` after it."""
+    return re.compile(rf"(?:^|_)(?:{_SIDE}|[a-z]{{4,}})?({words})s?(?:{_SIDE}|l|r)?(?=_|\d|$)")
+
+
+_OPENING = _part("door|drawer|lid|cover|hatch|flap|window|hinge")
+_OPERATING = _part("handle|knob|button|switch|latch|lock")
+_ROLE = _part("handle|knob|button|switch|latch|lock|drawer|door|lid|cover|hatch|flap|window|hinge")
 ROLE_PRIORITY = ("handle", "knob", "button", "switch", "latch", "lock", "drawer", "door", "lid", "cover", "hatch", "flap", "window", "hinge")
 
 

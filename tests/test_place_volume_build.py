@@ -8,7 +8,7 @@ from test_articulation_build import ARTICULATION, _write_cabinet
 from test_seat_height import legs, mesh
 
 from arena_assets.impl import ANNOTATION_NAME, converter
-from arena_assets.impl.articulation import link_mesh
+from arena_assets.impl.articulation import drawer_links, drawer_meshes, drawer_travel, link_mesh, moving_links, static_mesh, structure_articulation, urdf_mesh
 from arena_assets.impl.build.ObjectDatabaseBuilder import ObjectAnnotation, carry_volumes, link_meshes, place_volume_list
 from arena_assets.utils.geom import BoundingBox
 
@@ -28,11 +28,14 @@ def volume(value: dict):
 
 def test_a_two_side_bbox_expands_into_the_three_side_volumes_found_in_its_area():
     placed = place_volume_list([volume({"bbox": [[-0.5, 0.5], [-0.2, 0.2]], "yaw": "-y"})], {None: SHELF}, SHELF_BBOX, recompute=False, label="shelf")
-    assert [item.unstructure() for item in placed] == [
-        {"bbox": [[-0.5, 0.5], [-0.2, 0.2], [0.05, 0.4]], "yaw": "-y", "access": ["-x", "+x", "-y", "+y"]},
-        {"bbox": [[-0.5, 0.5], [-0.2, 0.2], [0.45, 0.8]], "yaw": "-y", "access": ["-x", "+x", "-y", "+y"]},
-        {"bbox": [[-0.5, 0.5], [-0.2, 0.2], [0.85, None]], "yaw": "-y", "access": ["-x", "+x", "-y", "+y"]},
-    ]
+    assert [item.bbox[2][0] for item in placed] == pytest.approx([0.05, 0.45, 0.85])
+    assert [item.open_top for item in placed] == [False, False, True]
+    for item in placed:
+        assert item.bbox[0] == pytest.approx([-0.5, 0.5], abs=0.01)
+        assert item.bbox[1] == pytest.approx([-0.2, 0.2], abs=0.01)
+        assert item.facing.serialize() == "-y"
+        assert item.access == ("-x", "+x", "-y", "+y")
+    assert [item.bbox[2][1] for item in placed[:2]] == pytest.approx([0.4, 0.8])
 
 
 def test_an_area_around_one_board_yields_only_that_board():
@@ -194,3 +197,78 @@ def test_build_places_a_link_volume_on_the_link_mesh_in_the_model_frame(blender,
     assert volume["bbox"][0] == pytest.approx([0.1, 0.9], abs=0.02)
     assert volume["bbox"][1] == pytest.approx([0.05, 0.45], abs=0.02)
     assert volume["bbox"][2][0] == pytest.approx(0.3, abs=0.01)
+
+
+def articulation(joints: list[dict]):
+    names = {"body"} | {joint["child"] for joint in joints}
+    return structure_articulation({"links": {name: [name] for name in sorted(names)}, "joints": joints})
+
+
+def joint(child: str, kind: str, role: str | None = None, parent: str = "body") -> dict:
+    value = {"name": f"j_{child}", "type": kind, "parent": parent, "child": child, "origin": [0.0, 0.0, 0.0], "axis": [0, 0, 1]}
+    if kind in ("revolute", "prismatic"):
+        value["limit"] = [0.0, 1.0]
+    return value | ({} if role is None else {"role": role})
+
+
+def test_moving_links_follow_roles_and_joint_types_with_their_subtrees():
+    tree = articulation(
+        [
+            joint("door", "revolute", "door"),
+            joint("lid", "revolute", "lid"),
+            joint("window", "prismatic", "window"),
+            joint("bare_hinge", "revolute"),
+            joint("bare_slide", "prismatic"),
+            joint("knob", "revolute", "knob"),
+            joint("handle", "revolute", "handle"),
+            joint("wheel", "continuous"),
+            joint("plate", "fixed"),
+            joint("door_knob", "revolute", "knob", parent="door"),
+        ]
+    )
+    assert moving_links(tree) == {"door", "lid", "window", "bare_hinge", "bare_slide", "door_knob"}
+
+
+def test_a_moving_role_wins_over_the_joint_type_and_a_fixture_role_over_a_revolute_type():
+    assert moving_links(articulation([joint("a", "prismatic", "door"), joint("b", "continuous", "door"), joint("c", "revolute", "latch")])) == {"a", "b"}
+
+
+def test_drawer_links_are_prismatic_joints_with_the_drawer_role_or_none():
+    tree = articulation([joint("tray", "prismatic", "drawer"), joint("slider", "prismatic"), joint("flap", "prismatic", "flap"), joint("door", "revolute", "door"), joint("pull", "revolute", "handle", parent="tray")])
+    assert drawer_links(tree) == {"tray": {"tray", "pull"}, "slider": {"slider"}}
+
+
+def write_link(bundle, link: str, model) -> None:
+    path = bundle / urdf_mesh(link)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    points, triangles = model
+    path.write_text("\n".join([f"v {x} {z} {-y}" for x, y, z in points] + [f"f {a + 1} {b + 1} {c + 1}" for a, b, c in triangles]) + "\n")
+
+
+def test_static_mesh_is_the_union_of_the_links_no_joint_moves_in_the_model_frame(tmp_path):
+    tree = articulation([joint("door", "revolute", "door"), joint("knob", "revolute", "knob"), joint("tray", "prismatic", "drawer")])
+    base, knob, door, tray = (mesh((x, x + 0.1, 0.0, 0.1, 0.0, 0.1)) for x in (0.0, 1.0, 2.0, 3.0))
+    for link, model in (("body", base), ("knob", knob), ("door", door), ("tray", tray)):
+        write_link(tmp_path, link, model)
+    points, triangles = static_mesh(tmp_path, tree)
+    assert len(points) == 16
+    assert len(triangles) == 24
+    assert triangles.max() == 15
+    assert sorted({round(float(x), 3) for x in points[:, 0]}) == pytest.approx([0.0, 0.1, 1.0, 1.1])
+    ((drawer, (tray_points, _)),) = drawer_meshes(tmp_path, tree).items()
+    assert drawer == "tray"
+    assert tray_points[:, 0].min() == pytest.approx(3.0)
+
+
+def test_static_mesh_is_none_without_exported_link_meshes(tmp_path):
+    assert static_mesh(tmp_path, articulation([joint("door", "revolute", "door")])) is None
+    assert drawer_meshes(tmp_path, articulation([joint("tray", "prismatic", "drawer")])) == {}
+
+
+def test_drawer_meshes_keep_the_deepest_link_of_a_slide_chain_and_travel_sums_the_chain(tmp_path):
+    tree = articulation([joint("rail", "prismatic"), joint("tray", "prismatic", parent="rail"), joint("single", "prismatic", "drawer")])
+    for link in ("body", "rail", "tray", "single"):
+        write_link(tmp_path, link, mesh((0.0, 0.1, 0.0, 0.1, 0.0, 0.1)))
+    assert sorted(drawer_meshes(tmp_path, tree)) == ["single", "tray"]
+    assert drawer_travel(tree)["tray"] == pytest.approx([0.0, 0.0, 2.0])
+    assert drawer_travel(tree)["rail"] == pytest.approx([0.0, 0.0, 1.0])

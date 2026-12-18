@@ -17,7 +17,7 @@ from arena_assets.impl import ANNOTATION_NAME, collider
 from arena_assets.utils.mesh_io import read_mesh
 
 if typing.TYPE_CHECKING:
-    from arena_simulation_setup.utils.articulation import Articulation, Box, Dynamics, Material
+    from arena_simulation_setup.utils.articulation import Articulation, Box, Dynamics, Joint, Material
 else:
     Articulation = typing.Any
     Dynamics = typing.Any
@@ -29,6 +29,8 @@ USD_SUFFIX = ".articulated.usda"
 LINK_MASS = 1.0
 EFFORT = 100.0
 MIN_INERTIA = 1e-4
+MOVING_ROLES = frozenset({"door", "drawer", "lid", "cover", "hatch", "flap", "window"})
+MOVING_TYPES = frozenset({"revolute", "prismatic"})
 OBJ_TO_MODEL_RPY = (math.pi / 2, 0.0, 0.0)
 """Blender writes OBJ files Y up, this roll stands them back up in the Z-up model frame."""
 
@@ -75,6 +77,85 @@ def link_mesh(bundle: Path, link: str) -> tuple[np.ndarray, np.ndarray] | None:
         return None
     points, triangles = read_mesh(path)
     return obj_to_model(points), triangles
+
+
+def _subtree(articulation: Articulation, link: str) -> set[str]:
+    found = {link}
+    grew = True
+    while grew:
+        grew = False
+        for joint in articulation.joints:
+            if joint.parent in found and joint.child not in found:
+                found.add(joint.child)
+                grew = True
+    return found
+
+
+def _moves(joint: Joint) -> bool:
+    if not joint.movable:
+        return False
+    return joint.role in MOVING_ROLES if joint.role is not None else joint.type in MOVING_TYPES
+
+
+def moving_links(articulation: Articulation) -> set[str]:
+    """Links moved, with their subtrees, by a joint whose role is door, drawer, lid, cover, hatch, flap or window, or by a revolute or prismatic joint without a role."""
+    moved: set[str] = set()
+    for joint in articulation.joints:
+        if _moves(joint):
+            moved |= _subtree(articulation, joint.child)
+    return moved
+
+
+def drawer_links(articulation: Articulation) -> dict[str, set[str]]:
+    """The drawer links, moved by a prismatic joint of role drawer or no role, each with its subtree."""
+    return {joint.child: _subtree(articulation, joint.child) for joint in articulation.joints if joint.type == "prismatic" and joint.role in (None, "drawer")}
+
+
+def links_mesh(bundle: Path, articulation: Articulation, links: Iterable[str]) -> tuple[np.ndarray, np.ndarray] | None:
+    """The union of the exported meshes of the links in the model frame, None when none has a mesh."""
+    wanted = set(links)
+    parts = [mesh for link in articulation.links if link in wanted and (mesh := link_mesh(bundle, link)) is not None]
+    if not parts:
+        return None
+    offsets = np.cumsum([0, *(len(points) for points, _ in parts[:-1])])
+    return np.concatenate([points for points, _ in parts]), np.concatenate([triangles + offset for (_, triangles), offset in zip(parts, offsets, strict=True)])
+
+
+def static_mesh(bundle: Path, articulation: Articulation) -> tuple[np.ndarray, np.ndarray] | None:
+    """The union of the link meshes that no door, drawer or other moving joint moves, None when the bundle has no link meshes."""
+    moved = moving_links(articulation)
+    return links_mesh(bundle, articulation, (link for link in articulation.links if link not in moved))
+
+
+def drawer_meshes(bundle: Path, articulation: Articulation) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """The model-frame mesh of each physical drawer, its deepest prismatic link with a mesh and that link's subtree, so a slide link holding a drawer link adds no second drawer."""
+    meshes = {link: mesh for link, links in drawer_links(articulation).items() if (mesh := links_mesh(bundle, articulation, links)) is not None}
+    return {link: mesh for link, mesh in meshes.items() if not any(other != link and other in drawer_links(articulation)[link] for other in meshes)}
+
+
+def rest_mesh(bundle: Path, articulation: Articulation) -> tuple[np.ndarray, np.ndarray] | None:
+    """The union of every link mesh outside the drawers' subtrees, doors included, None when it has none."""
+    drawers = drawer_links(articulation)
+    kept = drawer_meshes(bundle, articulation)
+    held = set().union(*(drawers[link] for link in kept))
+    return links_mesh(bundle, articulation, (link for link in articulation.links if link not in held))
+
+
+def drawer_travel(articulation: Articulation) -> dict[str, np.ndarray]:
+    """Model-frame translation of each drawer link at the upper limits of the prismatic joints from the root down to it."""
+    parents = {joint.child: joint for joint in articulation.joints}
+    travel = {}
+    for drawer in drawer_links(articulation):
+        offset = np.zeros(3)
+        link = drawer
+        while link in parents:
+            joint = parents[link]
+            if joint.type == "prismatic" and joint.limit is not None:
+                axis = np.array(list(joint.axis), dtype=np.float64)
+                offset += axis / (np.linalg.norm(axis) or 1.0) * joint.limit[1]
+            link = joint.parent
+        travel[drawer] = offset
+    return travel
 
 
 def clear(bundle: Path, name: str) -> None:

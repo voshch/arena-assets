@@ -272,6 +272,7 @@ def test_a_drawer_link_gets_its_own_pass_and_its_volumes_carry_the_link(tmp_path
     assert on_drawer[0].bbox[2][1] == pytest.approx(0.3)
 
 
+@needs_geometry
 def test_link_split_tells_an_articulated_asset_without_link_meshes_from_a_plain_one(tmp_path):
     write_articulated(tmp_path, "Home/Object/Cabinet", CABINET_ARTICULATION, {}, CABINET_BBOX)
     write_articulated(tmp_path, "Home/Object/Plain", None, {}, CABINET_BBOX)

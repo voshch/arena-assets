@@ -1,6 +1,5 @@
-"""Place volume proposals from the mesh, reviewed by Gemini, and their merge into source annotations."""
+"""Place volume proposals from the mesh, filtered by rules, and their merge into source annotations."""
 
-import tempfile
 from pathlib import Path
 
 import typer
@@ -18,52 +17,49 @@ def propose_command(
     ctx: typer.Context,
     source: Path = typer.Argument(..., help="Source dataset root holding <Domain>/Object/<Name>/annotation.yaml", exists=True, file_okay=False),
     renders: Path = typer.Option(..., "--renders", "-r", help="Built database root holding <asset>/annotation.yaml and the built <name>.obj of each asset", exists=True, file_okay=False),
-    out: Path = typer.Option(..., "--out", help="YAML file mapping asset paths to {tag, place}, read by 'apply'. Rewritten after every asset, an existing file is merged into: its other assets are kept, re-proposed ones replaced", dir_okay=False),
-    only: list[str] = typer.Option([], "--only", help="Asset path such as Office/Object/Desk_A to review, skipping the name pass and the hoi::place tag check. Repeat for several"),
+    out: Path = typer.Option(..., "--out", help="YAML file mapping asset paths to {tag, place, dropped}, 'apply' reads tag and place. Rewritten after every asset, an existing file is merged into: its other assets are kept, re-proposed ones replaced", dir_okay=False),
+    only: list[str] = typer.Option([], "--only", help="Asset path such as Office/Object/Desk_A to propose for, skipping the name pass and the hoi::place tag check, so no GEMINI_API_KEY is needed. Repeat for several"),
     model: str = typer.Option("gemini-3.8-flash", "--model", help="Gemini model id"),
-    samples: int = typer.Option(3, "--samples", min=1, help="Answers per object, merged by consensus"),
     thinking: Thinking = typer.Option(Thinking.LOW, "--thinking", help="Gemini thinking level, as the model supports"),
 ):
-    """Propose the hoi::place tag for table-like objects, then ask Gemini which mesh-found surfaces of each tagged object an item may be set down on, writing proposals for review. Needs GEMINI_API_KEY and arena_assets[vlm]."""
+    """Propose hoi::place tags and place volumes for table-like objects. The name pass needs GEMINI_API_KEY and arena_assets[vlm], --only skips it."""
     files = seats.object_annotations(source)
     if unknown := [asset for asset in only if asset not in files]:
         raise fail(GROUP, f"no source annotation for {', '.join(unknown)} under {source}, asset paths look like {next(iter(files), 'Office/Object/Desk_A')}")
     proposals = read_proposals(GROUP, out, "place volumes")
-    try:
-        gemini = seats.Gemini(model, thinking.value)
-    except RuntimeError as e:
-        raise fail(GROUP, str(e)) from None
-
     tagged, candidates = places.classify(files)
+    gemini = None
     if only:
         reviewed = list(only)
     else:
+        try:
+            gemini = seats.Gemini(model, thinking.value)
+        except RuntimeError as e:
+            raise fail(GROUP, str(e)) from None
         newly = name_pass(gemini, GROUP, places.NAMES_PROMPT, places.NAMES_SCHEMA, places.parse_placeable, candidates, files, "pass --only")
         reviewed = sorted({*tagged, *newly})
         safe_echo(f"name pass: {len(newly)} of {len(candidates)} untagged candidates can hold items, {len(tagged)} objects are tagged already", ctx)
 
     proposed: list[str] = []
     missing: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="places-") as workdir:
-        for asset in reviewed:
-            built = places.built_mesh(renders, asset)
-            if built is None:
-                missing.append(asset)
-                continue
-            points, triangles, bbox = built
-            directory = Path(workdir) / asset
-            directory.mkdir(parents=True, exist_ok=True)
-            try:
-                found, kept = places.review_asset(gemini, asset, points, triangles, bbox, directory, samples)
-            except RuntimeError as e:
-                safe_echo(usage(gemini), ctx)
-                raise fail(GROUP, f"{e}. {len(proposed)} proposals of this run are saved in {out}. Check GEMINI_API_KEY, --model and the quota, then rerun with --only for the remaining assets") from None
-            proposals[asset] = {"tag": asset not in tagged and bool(kept), "place": [volume.unstructure() for volume in kept]}
-            seats.write_atomic(out, seats.dump_yaml(proposals))
-            proposed.append(asset)
-            safe_echo(f"{asset}: {len(kept)} of {len(found)} surfaces kept", ctx)
+    for asset in reviewed:
+        built = places.built_mesh(renders, asset)
+        if built is None:
+            missing.append(asset)
+            continue
+        points, triangles, bbox = built
+        articulated, split = places.link_split(renders, asset)
+        if articulated and split is None:
+            safe_echo(f"{asset}: no link meshes under {renders / asset / 'links'}, proposing on the whole mesh with the doors shut", ctx)
+        found = places.mesh_proposals(points, triangles, bbox, split)
+        kept, dropped = places.sort_volumes(found, places.kinds_of(files[asset]), bbox.min_z, places.uses_of(files[asset]))
+        proposals[asset] = {"tag": asset not in tagged and bool(kept), "place": [volume.unstructure() for volume in kept], "dropped": dropped}
+        seats.write_atomic(out, seats.dump_yaml(proposals))
+        proposed.append(asset)
+        safe_echo(f"{asset}: {len(kept)} of {len(found)} volumes kept" + "".join(f"\n  dropped {places.describe(entry)}: {entry['reason']}" for entry in dropped), ctx)
 
-    safe_echo(usage(gemini), ctx)
+    if gemini is not None:
+        safe_echo(usage(gemini), ctx)
     if missing:
         safe_echo(f"{len(missing)} assets have no built obj under {renders}, build them with an obj model: {', '.join(missing)}", ctx)
     safe_echo(f"wrote {len(proposed)} proposals to {out}, review them, then run: arena-assets semantic places apply {out} {source}", ctx)
@@ -89,7 +85,7 @@ def apply_command(
 def add_to_cmd(semantic_cmd: typer.Typer):
     places_app = typer.Typer(
         name="places",
-        help="Place volumes of objects: 'propose' tags table-like objects and lets Gemini review the surfaces the mesh offers, writing a review file, 'apply' merges it into the source annotations.",
+        help="Place volumes of objects: 'propose' tags table-like objects and keeps the mesh volumes the kind and shape rules allow, writing a review file, 'apply' merges it into the source annotations.",
         no_args_is_help=True,
     )
     places_app.command("propose", no_args_is_help=True)(propose_command)

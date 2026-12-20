@@ -19,7 +19,7 @@ from arena_assets import semantic
 from arena_assets.impl import ANNOTATION_NAME, AssetType, Face, SpatialAnnotation, collider, converter
 from arena_assets.impl import articulation as link_bundles
 from arena_assets.impl.affordance import Affordances, structure_affordances, unstructure_affordances
-from arena_assets.impl.articulation import Articulation, ArticulationError, link_mesh, structure_articulation, unstructure_articulation
+from arena_assets.impl.articulation import Articulation, ArticulationError, link_mesh, static_mesh, structure_articulation, unstructure_articulation
 from arena_assets.utils import ModelConverter
 from arena_assets.utils.affordance import SEAT_FALLBACK, SEAT_SIZE, capped_at_link, largest_seat, place_volumes, surface_z
 from arena_assets.utils.geom import BoundingBox
@@ -486,7 +486,8 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                 logger.warning("%s loaded without meshes, its affordance slots stay unplaced", model)
                 return
             annotation.affordances = place_slots(annotation, points, triangles, bounding_box, recompute=self._recompute_affordances)
-            meshes = {None: (points, triangles), **link_meshes(dest, annotation.affordances.place, annotation.path)}
+            static = static_mesh(dest, annotation.articulation) if annotation.articulation is not None else None
+            meshes = {None: static or (points, triangles), **link_meshes(dest, annotation.affordances.place, annotation.path)}
             annotation.affordances = place_volumes_of(annotation, meshes, bounding_box, recompute=self._recompute_affordances)
             logger.info("Placed the affordance slots of %s on %s", annotation.path, model)
 
@@ -564,7 +565,8 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                     if annotation.affordances:
                         points, triangles = _mesh(scan.values[6])
                         annotation.affordances = place_slots(annotation, points, triangles, bounding_box, recompute=self._recompute_affordances)
-                        annotation.affordances = place_volumes_of(annotation, {None: (points, triangles)}, bounding_box, recompute=self._recompute_affordances)
+                        if articulation is None:
+                            annotation.affordances = place_volumes_of(annotation, {None: (points, triangles)}, bounding_box, recompute=self._recompute_affordances)
                     if self._previews_enabled:
                         steps.append(("render_perspective", str(dest / f"{annotation.name}_thumb.png"), {"resolution": (512, 512), "theta": math.radians(annotation.face.angle + 30)}))
                         steps.append(("render_topdown", str(dest / f"{annotation.name}_topdown.png"), {"resolution": (512, 512)}))
@@ -594,8 +596,10 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
 
             annotation.bounding_box = bounding_box
 
-            if articulation is not None and annotation.affordances and any(volume.link is not None for volume in annotation.affordances.place):
-                annotation.affordances = place_volumes_of(annotation, link_meshes(dest, annotation.affordances.place, annotation.path), bounding_box, recompute=self._recompute_affordances)
+            if articulation is not None and annotation.affordances.place:
+                static = static_mesh(dest, articulation)
+                meshes = {None: static or (points, triangles), **link_meshes(dest, annotation.affordances.place, annotation.path)}
+                annotation.affordances = place_volumes_of(annotation, meshes, bounding_box, recompute=self._recompute_affordances)
 
             for usd in collider.usd_models(dest, annotation.name):
                 collider.collide_visuals(usd)

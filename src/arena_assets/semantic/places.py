@@ -1,20 +1,22 @@
-"""Placement volumes proposed from the mesh and reviewed by a vision language model on numbered renders, and their merge into source annotations."""
+"""Placement volumes proposed from the mesh and filtered by kind and shape rules, and their merge into source annotations."""
 
 from __future__ import annotations
 
 import math
 import typing
-from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
+import attrs
 import numpy as np
+import shapely
+import shapely.affinity
+import shapely.geometry
 import yaml
-from PIL import Image, ImageDraw, ImageFont
 
 from arena_assets.impl import ANNOTATION_NAME
-from arena_assets.impl.articulation import obj_to_model
-from arena_assets.semantic.seats import Gemini, dump_yaml, object_annotations, write_atomic
+from arena_assets.impl.articulation import drawer_meshes, drawer_travel, obj_to_model, rest_mesh, static_mesh, structure_articulation
+from arena_assets.semantic.seats import dump_yaml, object_annotations, write_atomic
 from arena_assets.semantic.taxonomy import parse_tags
 from arena_assets.utils.geom import BoundingBox
 from arena_assets.utils.logging import get_logger
@@ -23,34 +25,37 @@ from arena_assets.utils.mesh_io import read_mesh
 if typing.TYPE_CHECKING:
     from arena_simulation_setup.utils.affordance import Volume
 
+    from arena_assets.utils.affordance import Triangles
+
 logger = get_logger("semantic.places")
+
+Mesh = tuple[np.ndarray, np.ndarray]
+LinkSplit = tuple[Mesh, dict[str, Mesh], dict[str, np.ndarray], Mesh]
+DRAWER_FLOOR_MARGIN = 0.05
+MIN_VOLUME_HEIGHT = 0.05
+MIN_VOLUME_WIDTH = 0.1
+FIT_STEPS = 14
+SIDES = {"-x": (0, 1), "+x": (0, -1), "-y": (1, 1), "+y": (1, -1)}
 
 PLACE_TAG = "hoi::place"
 PLACE_KINDS = ("table", "desk", "counter", "shelf", "cabinet", "cart", "container")
 SITTING_KINDS = ("chair", "sofa", "bench", "stool", "bed")
 
-IMAGE_PX = 800
-MARGIN_PX = 50
-MAX_DRAWN = 60000
-OPEN_HEIGHT = 0.15
-FRONT_VIEWS = {
-    "-y": ((0, 1), (2, 1), (1, -1)),
-    "+x": ((1, 1), (2, 1), (0, 1)),
-    "+y": ((0, -1), (2, 1), (1, 1)),
-    "-x": ((1, -1), (2, 1), (0, -1)),
-}
-PALETTE = ((230, 25, 75), (60, 180, 75), (0, 130, 200), (245, 130, 48), (145, 30, 180), (70, 240, 240), (240, 50, 230), (210, 245, 60), (0, 128, 128), (170, 110, 40))
+HOT_KINDS = frozenset({"cookware", "sanitary"})
+HOUSING_KINDS = frozenset({"equipment", "appliance", "dispenser", "digital_system"})
+SOFT_KINDS = frozenset({"bag"})
+MIN_ROOM_SHARE = 0.5
+MIN_COMPARTMENT_WIDTH = 0.15
+MIN_HEADROOM = 0.15
+MIN_TOP_AREA = 0.05
+LYING_USES = frozenset({"lie"})
+FLOOR_POCKET_HEIGHT = 0.05
+POCKET_HEADROOM = 0.2
 
 NAMES_PROMPT = """For each object below, given as asset path and description, say whether an item such as a cup, a box or a tool can be set down on top of it or inside it.
 Tables, desks, counters, shelves, bookcases, cabinets with a top or drawers, carts, trays and storage containers can hold items.
 Chairs, sofas, benches, stools, beds, lamps, appliances and decoration without a flat surface cannot.
 Answer with every asset path exactly as given."""
-
-PLACES_PROMPT = """You review candidate surfaces on one piece of furniture where an item such as a cup, a box or a tool may be set down and rest.
-Two renders show the object with the candidates drawn and numbered, lighter parts nearer to the camera: a top-down view (+y up, +x right) and a front view (z up) from the side most candidates are open to. A candidate is a free rectangle at a floor height found in the mesh. A closed one has a ceiling, an open-top one has none.
-Keep the numbers of candidates that are real surfaces to set items on: table and desk tops, counter tops, shelf boards, cart trays, the bottom of a drawer or a bin, a flat top of a cabinet.
-Drop sink basins, footrests, ledges, steps, cushions, seats, surfaces of a different object, rectangles in a gap too low to hold an item, and anything a person would not put things on.
-Return an empty list when none qualifies."""
 
 NAMES_SCHEMA = {
     "type": "OBJECT",
@@ -61,12 +66,6 @@ NAMES_SCHEMA = {
         }
     },
     "required": ["objects"],
-}
-
-KEEP_SCHEMA = {
-    "type": "OBJECT",
-    "properties": {"keep": {"type": "ARRAY", "items": {"type": "INTEGER"}}},
-    "required": ["keep"],
 }
 
 
@@ -104,113 +103,185 @@ def built_mesh(renders: Path, asset: str) -> tuple[np.ndarray, np.ndarray, Bound
     return obj_to_model(points), triangles, BoundingBox(yaml.safe_load(annotation.read_text())["bounding_box"])
 
 
-def _pixels(extents: tuple[tuple[float, float], tuple[float, float]], scale: float, a: float | np.ndarray, b: float | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    return MARGIN_PX + (np.asarray(a) - extents[0][0]) * scale, IMAGE_PX - MARGIN_PX - (np.asarray(b) - extents[1][0]) * scale
+def link_split(renders: Path, asset: str) -> tuple[bool, LinkSplit | None]:
+    """Whether the asset is articulated, and its static mesh without moving links with the drawer link meshes, None when the renders have no link meshes."""
+    data = yaml.safe_load((renders / asset / ANNOTATION_NAME).read_text()) or {}
+    articulation = structure_articulation(data.get("articulation"))
+    if articulation is None:
+        return False, None
+    static, rest = static_mesh(renders / asset, articulation), rest_mesh(renders / asset, articulation)
+    return True, None if static is None or rest is None else (static, drawer_meshes(renders / asset, articulation), drawer_travel(articulation), rest)
 
 
-def _signed(side: tuple[float, float], sign: int) -> tuple[float, float]:
-    return (side[0], side[1]) if sign > 0 else (-side[1], -side[0])
+@attrs.frozen(eq=False)
+class WholeMesh:
+    """The whole mesh at joint 0 as gathered triangles, the drawer links apart, with each drawer link's travel."""
+
+    rest: Triangles
+    drawers: dict[str, Triangles]
+    travel: dict[str, np.ndarray]
 
 
-def _font() -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    return ImageFont.load_default(size=22)
+def whole_mesh(split: LinkSplit) -> WholeMesh:
+    """The gathered triangles of a link split for full_mesh_violations."""
+    from arena_assets.utils.affordance import Triangles
+
+    _, drawers, travel, rest = split
+    return WholeMesh(Triangles.of(*rest), {link: Triangles.of(*mesh) for link, mesh in drawers.items()}, travel)
 
 
-def _scene(canvas: Image.Image, triangles_px: np.ndarray, shades: np.ndarray) -> None:
-    draw = ImageDraw.Draw(canvas)
-    for polygon, shade in zip(triangles_px.tolist(), shades.tolist(), strict=True):
-        draw.polygon([tuple(corner) for corner in polygon], fill=(shade, shade, shade))
+def _moved(volume: Volume, shift: np.ndarray) -> Volume:
+    from arena_simulation_setup.utils.affordance import Volume
+
+    floor, ceiling = volume.bbox[2]
+    footprint = shapely.affinity.translate(volume.footprint, float(shift[0]), float(shift[1]))
+    return Volume.region(footprint, (floor + float(shift[2]), ceiling + float(shift[2])))
 
 
-def _drawn(corners: np.ndarray) -> np.ndarray:
-    if len(corners) <= MAX_DRAWN:
-        return corners
-    return corners[np.linspace(0, len(corners) - 1, MAX_DRAWN).astype(np.int64)]
+def full_mesh_violations(volume: Volume, whole: WholeMesh) -> int:
+    """Triangles of the whole mesh at joint 0 crossing the volume, plus for a link volume those of the mesh with that link pulled out by its travel."""
+    from arena_assets.utils.affordance import prism_violations
+
+    count = prism_violations(whole.rest, volume) + sum(prism_violations(mesh, volume) for mesh in whole.drawers.values())
+    if volume.link is not None:
+        moved = _moved(volume, whole.travel[volume.link])
+        count += prism_violations(whole.rest, moved) + sum(prism_violations(mesh, moved) for link, mesh in whole.drawers.items() if link != volume.link)
+    return count
 
 
-def front_side(volumes: Sequence[Volume]) -> str:
-    """The side most volumes are open to, closed ones counting before open-top ones."""
-    closed = [volume for volume in volumes if not math.isinf(volume.bbox[2][1])]
-    votes = Counter(side for volume in closed or volumes for side in volume.access)
-    return max(FRONT_VIEWS, key=lambda side: votes[side])
+def _measure(volume: Volume, ceiling_cap: float) -> float:
+    floor, ceiling = volume.bbox[2]
+    return volume.footprint.area * (min(ceiling, ceiling_cap) - floor)
 
 
-def render_views(points: np.ndarray, triangles: np.ndarray, volumes: Sequence[Volume], bbox: BoundingBox, directory: Path) -> tuple[Path, Path]:
-    """Top-down and front PNGs of the mesh with every volume drawn as a numbered colored box, numbered from 1."""
-    corners = _drawn(np.asarray(points, np.float64)[np.asarray(triangles, np.int64)])
-    rise = OPEN_HEIGHT * max(bbox.max_z - bbox.min_z, 0.1)
-    boxes = [(x, y, (floor, floor + rise if math.isinf(ceiling) else ceiling)) for x, y, (floor, ceiling) in (volume.bbox for volume in volumes)]
-    sides = ((bbox.min_x, bbox.max_x), (bbox.min_y, bbox.max_y), (bbox.min_z, max([bbox.max_z, *(box[2][1] for box in boxes)])))
-    paths = []
-    for view, (right, up, near) in (("topdown", ((0, 1), (1, 1), (2, 1))), ("front", FRONT_VIEWS[front_side(volumes)])):
-        (u, u_sign), (v, _), (w, w_sign) = right, up, near
-        extents = (_signed(sides[u], u_sign), sides[v])
-        span = max(extents[0][1] - extents[0][0], extents[1][1] - extents[1][0], 1e-6)
-        scale = (IMAGE_PX - 2 * MARGIN_PX) / span
+def _pulled(volume: Volume, side: str, inset: float) -> Volume | None:
+    """The volume with its footprint cut back by inset from the open side, its largest remaining piece."""
+    from arena_simulation_setup.utils.affordance import Volume
 
-        canvas = Image.new("RGB", (IMAGE_PX, IMAGE_PX), (255, 255, 255))
-        depth = corners[..., w].mean(axis=1) * w_sign
-        order = np.argsort(depth)
-        px, py = _pixels(extents, scale, corners[order][..., u] * u_sign, corners[order][..., v])
-        low, high = float(depth.min()), float(depth.max())
-        shades = (90 + 120 * (depth[order] - low) / (high - low if high > low else 1.0)).astype(np.int64)
-        _scene(canvas, np.stack([px, py], axis=-1), shades)
-        overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        for index, volume_box in enumerate(boxes, start=1):
-            color = PALETTE[(index - 1) % len(PALETTE)]
-            u_min, u_max = _signed(volume_box[u], u_sign)
-            left, top = _pixels(extents, scale, u_min, volume_box[v][1])
-            right_px, bottom = _pixels(extents, scale, u_max, volume_box[v][0])
-            box = (float(left), float(top), float(right_px), float(bottom))
-            draw.rectangle(box, fill=(*color, 90), outline=(*color, 255), width=3)
-            draw.text((box[0] + 4, box[1] + 2), str(index), fill=(*color, 255), font=_font())
-        paths.append(directory / f"{view}.png")
-        Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB").save(paths[-1])
-    return paths[0], paths[1]
+    (x_min, x_max), (y_min, y_max) = volume.bbox[:2]
+    cuts = {"-x": (x_min + inset, y_min, x_max, y_max), "+x": (x_min, y_min, x_max - inset, y_max), "-y": (x_min, y_min + inset, x_max, y_max), "+y": (x_min, y_min, x_max, y_max - inset)}
+    kept = volume.footprint.intersection(shapely.geometry.box(*cuts[side]))
+    parts = [part for part in shapely.get_parts(kept) if isinstance(part, shapely.Polygon) and not part.is_empty]
+    if not parts:
+        return None
+    return Volume.region(max(parts, key=lambda part: part.area), volume.bbox[2], facing=volume.facing, link=volume.link, access=volume.access)
 
 
-def describe_volumes(volumes: Sequence[Volume]) -> str:
-    lines = []
-    for index, volume in enumerate(volumes, start=1):
-        (x_min, x_max), (y_min, y_max), (floor, ceiling) = volume.bbox
-        top = "open top" if math.isinf(ceiling) else f"ceiling {ceiling:.2f} m"
-        lines.append(f"{index}: x {x_min:.2f} to {x_max:.2f}, y {y_min:.2f} to {y_max:.2f}, floor {floor:.2f} m, {top}, open sides {' '.join(volume.access) or 'none'}")
-    return "\n".join(lines)
+def _shrunk(volume: Volume, whole: WholeMesh) -> Volume | None:
+    """The volume or its largest shrink that clears the whole mesh, None under MIN_VOLUME_HEIGHT or MIN_VOLUME_WIDTH."""
+    if full_mesh_violations(volume, whole) == 0:
+        return volume
+    (x_min, x_max), (y_min, y_max), (floor, ceiling) = volume.bbox
+    cap = floor + 1.0 if math.isinf(ceiling) else ceiling
+    candidates: list[Volume] = []
+
+    def lowered(top: float) -> Volume:
+        return attrs.evolve(volume, bbox=(volume.bbox[0], volume.bbox[1], (floor, top)))
+
+    if cap - floor > MIN_VOLUME_HEIGHT:
+        top = floor + MIN_VOLUME_HEIGHT
+        if full_mesh_violations(lowered(top), whole) == 0:
+            low, high = top, cap
+            for _ in range(FIT_STEPS):
+                middle = (low + high) / 2
+                low, high = (middle, high) if full_mesh_violations(lowered(middle), whole) == 0 else (low, middle)
+            candidates.append(lowered(round(low - 0.001, 3)))
+    for side in volume.access:
+        if side not in SIDES:
+            continue
+        axis, _ = SIDES[side]
+        extent = (x_max - x_min, y_max - y_min)[axis]
+        if extent <= MIN_VOLUME_WIDTH:
+            continue
+
+        def pulled(inset: float, side: str = side) -> Volume | None:
+            return _pulled(volume, side, inset)
+
+        def clear(inset: float, pulled: typing.Callable[[float], Volume | None] = pulled) -> bool:
+            shrunk = pulled(inset)
+            return shrunk is not None and full_mesh_violations(shrunk, whole) == 0
+
+        low, high = 0.0, extent - MIN_VOLUME_WIDTH
+        if not clear(high):
+            continue
+        for _ in range(FIT_STEPS):
+            middle = (low + high) / 2
+            low, high = (low, middle) if clear(middle) else (middle, high)
+        if (final := pulled(round(high + 0.001, 3))) is not None:
+            candidates.append(final)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda candidate: _measure(candidate, cap))
 
 
-def parse_keep(response: Mapping[str, typing.Any], count: int) -> set[int]:
-    """Candidate numbers of one model answer inside 1 to count."""
-    return {number for number in response.get("keep") or () if isinstance(number, int) and not isinstance(number, bool) and 1 <= number <= count}
+def mesh_proposals(points: np.ndarray, triangles: np.ndarray, bbox: BoundingBox, split: LinkSplit | None = None) -> list[Volume]:
+    """Volumes of the mesh, or of the split's static mesh and drawers, each clear of the whole mesh closed and with its drawer pulled out."""
+    from arena_assets.utils.affordance import capped_at_link, place_volumes
+
+    area = ((bbox.min_x, bbox.max_x), (bbox.min_y, bbox.max_y))
+    if split is None:
+        return place_volumes(points, triangles, area, bbox.min_z)
+    candidates = list(place_volumes(*split[0], area, bbox.min_z))
+    for link, (link_points, link_triangles) in split[1].items():
+        floor = float(link_points[:, 2].min()) - DRAWER_FLOOR_MARGIN
+        candidates.extend(attrs.evolve(capped_at_link(volume, link_points), link=link) for volume in place_volumes(link_points, link_triangles, None, floor))
+    whole = whole_mesh(split)
+    return [fitted for volume in candidates if (fitted := _shrunk(volume, whole)) is not None]
 
 
-def consensus_keep(samples: Sequence[set[int]]) -> list[int]:
-    """Numbers kept in a strict majority of the samples, ascending."""
-    votes = Counter(number for sample in samples for number in sample)
-    return sorted(number for number, count in votes.items() if count * 2 > len(samples))
+def kinds_of(path: Path) -> set[str]:
+    """The kind:: tag values of a source annotation."""
+    return set(_tags(path).get("kind", []))
 
 
-def review_asset(gemini: Gemini, asset: str, points: np.ndarray, triangles: np.ndarray, bbox: BoundingBox, directory: Path, samples: int) -> tuple[list[Volume], list[Volume]]:
-    """The mesh proposals of an asset and the ones the model keeps by consensus over samples answers."""
-    from arena_assets.utils.affordance import place_volumes
+def uses_of(path: Path) -> set[str]:
+    """The hoi:: tag values of a source annotation."""
+    return set(_tags(path).get("hoi", []))
 
-    proposals = place_volumes(points, triangles, ((bbox.min_x, bbox.max_x), (bbox.min_y, bbox.max_y)), bbox.min_z)
-    if not proposals:
-        return [], []
-    topdown, front = render_views(points, triangles, proposals, bbox, directory)
-    width, depth, height = bbox.max_x - bbox.min_x, bbox.max_y - bbox.min_y, bbox.max_z - bbox.min_z
-    contents: list[object] = [PLACES_PROMPT, f"Object {Path(asset).name}, {width:.2f} m wide, {depth:.2f} m deep and {height:.2f} m high. Candidates:\n{describe_volumes(proposals)}", f"Top-down view, then front view from the {front_side(proposals)} side:", gemini.image(topdown), gemini.image(front)]
-    answers: list[set[int]] = []
-    error: Exception | None = None
-    for _ in range(samples):
-        try:
-            answers.append(parse_keep(gemini.ask(contents, KEEP_SCHEMA), len(proposals)))
-        except Exception as e:
-            error = e
-            logger.warning("%s: dropped an answer, %r", asset, e)
-    if not answers:
-        raise RuntimeError(f"{asset}: all {samples} answers failed, last {error!r}")
-    return proposals, [proposals[number - 1] for number in consensus_keep(answers)]
+
+def drop_reason(volume: Volume, kinds: Iterable[str], object_floor: float, uses: Iterable[str] = ()) -> str | None:
+    """Why a proposed volume is not a place to set items down, None to keep it."""
+    kinds = set(kinds)
+    if set(uses) & LYING_USES:
+        return "furniture to lie on"
+    if kinds & HOT_KINDS:
+        return "hot or wet surface"
+    if kinds & SOFT_KINDS:
+        return "soft goods"
+    if kinds & HOUSING_KINDS and volume.open_top and volume.link is None:
+        return "housing top of equipment"
+    if volume.open_top:
+        footprint = volume.footprint
+        if footprint.area < MIN_TOP_AREA:
+            return "top under 0.05 m2"
+        room = footprint.buffer(-MIN_COMPARTMENT_WIDTH / 2, join_style="mitre").buffer(MIN_COMPARTMENT_WIDTH / 2, join_style="mitre").intersection(footprint)
+        return "top with room for a 15 cm item on under half its area" if room.area < MIN_ROOM_SHARE * footprint.area else None
+    floor, ceiling = volume.bbox[2]
+    if volume.footprint.buffer(-MIN_COMPARTMENT_WIDTH / 2).is_empty:
+        return "compartment under 15 cm a side"
+    if ceiling - floor < MIN_HEADROOM:
+        return "headroom under 15 cm"
+    access = set(volume.access)
+    if floor - object_floor < FLOOR_POCKET_HEIGHT and ceiling - floor < POCKET_HEADROOM and ({"-x", "+x"} <= access or {"-y", "+y"} <= access):
+        return "pocket at the object floor open through"
+    return None
+
+
+def describe(entry: Mapping[str, typing.Any]) -> str:
+    """One line naming a volume entry's shape and heights."""
+    return ", ".join(f"{key} {entry[key]}" for key in ("bbox", "circle", "polygon", "z", "link") if key in entry)
+
+
+def sort_volumes(volumes: Iterable[Volume], kinds: Iterable[str], object_floor: float, uses: Iterable[str] = ()) -> tuple[list[Volume], list[dict[str, typing.Any]]]:
+    """The kept volumes and the dropped ones as their annotation entries with the reason."""
+    kept, dropped = [], []
+    for volume in volumes:
+        reason = drop_reason(volume, kinds, object_floor, uses)
+        if reason is None:
+            kept.append(volume)
+        else:
+            dropped.append({**volume.unstructure(), "reason": reason})
+    return kept, dropped
 
 
 def _validated(asset: str, entry: object, sit: Sequence[typing.Any]) -> tuple[bool, list[dict[str, typing.Any]]]:

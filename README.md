@@ -100,11 +100,49 @@ arena-assets semantic seats apply seats.yaml ./dataset [--overwrite]
 
 #### Place volumes
 
-`affordances.place` lists volumes in which items rest, such as a table top, a shelf board or a drawer. Each entry is a `bbox` `[[x_min, x_max], [y_min, y_max]]` or with a third `[floor, ceiling]` side, `null` as the ceiling leaving the volume open-top, plus an optional `yaw` (as for sit slots), a `link` and the build's `access` list of open sides (`-x`, `+x`, `-y`, `+y`). `link` names a link of `articulation.links` and is an error without one. The bbox stays in the model frame at joint value 0. A place bbox may not overlap the xy area of a sit slot. The object is tagged `hoi::place`.
+`affordances.place` lists volumes in which items rest, such as a table top, a shelf board or a drawer. Every volume is a prism over one footprint, written in one of three ways: a `bbox` `[[x_min, x_max], [y_min, y_max]]` or with a third `[floor, ceiling]` side, a `polygon` `[[x, y], ...]` with `z: [floor, ceiling]` and optional `holes` `[[[x, y], ...], ...]`, or a `circle` `{center: [x, y], r: radius}` with `z`, `null` as the ceiling leaving the volume open-top and a volume without heights unbuilt. A polygon may be concave but may not cross itself, holes are rings inside it that stay empty, and a circle reads as the 24-gon inscribed in it. Footprints are shapely polygons. Each entry takes an optional `yaw` (as for sit slots), a `link` and the build's `access` list of open sides (`-x`, `+x`, `-y`, `+y`). `link` names a link of `articulation.links` and is an error without one. The footprint stays in the model frame at joint value 0. A place footprint may not overlap the xy area of a sit slot. The object is tagged `hoi::place`.
 
-The build proposes volumes from the mesh with `place_volumes(points, triangles, area)` in `arena_assets.utils.affordance`: on a 2 cm grid, cells whose highest horizontal triangle faces up (read with flipped normals when most cells vote that way) hold a support when the next surface above is at least 5 cm higher and the support is at least 3 cm above the object floor. Supports are binned at 2 cm and split into 4-connected components, and each component into the largest all-support rectangles of at least 20 cm a side, so stock baked into a shelf is never under a volume. The ceiling is the median of the lowest surface more than 3 cm above the rectangle, kept when half of its cells have one, else the volume is open-top. A closed volume survives only when at least one side face is less than half covered by mesh beyond it. A two-side bbox expands into the volumes found inside its xy area, a three-side bbox is kept and the build warns when its floor is more than 2 cm from the nearest proposed floor, `-o recompute-affordances` expands every bbox again and `--overwrite annotations` carries the volumes of the last build. A `link` volume runs on that link's exported mesh (`links/<link>/<link>.obj`, stood up into the model frame) and an open-top proposal there closes at the highest link vertex within 5 cm of its footprint. Link volumes are placed after the links are exported, a refresh without the link bundles leaves them unplaced and warns.
+```yaml
+affordances:
+  place:
+  - {bbox: [[-0.5, 0.5], [-0.3, 0.3], [0.75, null]]}
+  - {polygon: [[0.0, 0.0], [0.6, 0.0], [0.0, 0.6]], z: [0.75, null]}
+  - {circle: {center: [1.2, 0.0], r: 0.4}, z: [0.7, null]}
+  - {polygon: [[-0.5, 0.4], [0.5, 0.4], [0.5, 1.0], [-0.5, 1.0]], holes: [[[-0.1, 0.6], [0.1, 0.6], [0.1, 0.8], [-0.1, 0.8]]], z: [0.75, null]}
+```
 
-`arena-assets semantic places` works like `semantic seats`: `propose` asks Gemini which untagged objects of the kinds table, desk, counter, shelf, cabinet, cart or container (never chair, sofa, bench, stool or bed) can hold items and proposes the `hoi::place` tag, then runs `place_volumes` on the built OBJ of each tagged object (`--renders`, a database root built with an obj model), renders the numbered proposals top-down and from the front, and asks `--samples` times which numbers are surfaces an item may be set down on, keeping those most answers agree on. `apply` writes the tag and the kept volumes as three-side bboxes into the source annotations without touching `sit`, skipping objects that already have `place` unless `--overwrite`.
+The build proposes volumes from the mesh with `place_volumes(points, triangles, area)` in `arena_assets.utils.affordance`, `area` a footprint or a polygon.
+
+- **Supports:** On a 2 cm grid, cells whose highest horizontal triangle faces up (read with flipped normals when most cells vote that way) hold a support at least 3 cm above the object floor, or at least 1 cm above it when something lies above the support inside the object (an enclosed bottom shelf).
+- **Free cells:** Every triangle, whatever its slope, blocks each cell its outline touches: a cell is free at a support level when nothing in it rises from within 1 cm of that level to above it, its floor is the highest part reaching up to the level and its ceiling the lowest part above, at least 5 cm higher.
+- **Levels:** Supports are binned at 2 cm and the cells of one ceiling class (open top, or the same lowest surface above to 1 cm) give the levels.
+- **Faces:** The face of a level is the union of the xy projections of its up-facing triangles, taken per 4 mm height slab, slivers under 1 mm2 dropped, vertices welded at 0.5 mm and large sets built from their boundary edges.
+- **Gaps and holes:** Gaps of up to 4 cm between face parts (slatted and wire tops) are closed, concave corners of one part never. Holes in the face under 10 cm2 (scan noise) are filled, and triangles rising less than 1 cm above the floor do not cut it, the floor rising over them instead.
+- **Cutting:** Every other triangle rising into the free height above the face is projected (a vertical one as a thin segment) and cut out with a 4 mm margin, the covered part of a face is the part under the lowest surface of its ceiling class, and each resulting polygon, simplified at 4 mm and inset 4 mm, is one volume, its holes kept (clutter baked into a top).
+- **Shapes:** A polygon without holes that fits a circle within 2 cm becomes one circle volume, its radius the distance from the center to the face outline less 4 mm, and parts under 0.03 m2 or narrower than 10 cm are dropped.
+- **Heights:** A volume's floor is the highest face triangle inside it and its ceiling the lowest surface above it, an open-top volume only where nothing lies above it. A closed volume survives only when at least one side face is less than half covered by mesh beyond it.
+- **Check:** Every volume it returns passes the exact check `prism_violations(Triangles.of(points, triangles), volume)`, the number of triangles meeting the prism's interior shrunk by 1 mm, so an item lying fully inside a volume touches no mesh.
+- **Repair:** A volume that triangles cross is repaired up to three times before it is dropped: a crossing part reaching at most 2 cm above the floor raises the floor to its top, any other lowers the ceiling to its bottom, keeping at least 5 cm of height.
+- **Articulated objects:** On an articulated object the volumes of the model are found on its static mesh: the links of `links/` that no joint of role door, drawer, lid, cover, hatch, flap or window (or, without a role, no revolute or prismatic joint) moves, so compartments behind doors are found.
+- **Bboxes in an annotation:** A two-side bbox expands into the volumes found inside its xy area, a three-side bbox is kept and the build warns when its floor is more than 2 cm from the nearest proposed floor, `-o recompute-affordances` expands every bbox again and `--overwrite annotations` carries the volumes of the last build.
+- **Link volumes:** A `link` volume runs on that link's exported mesh (`links/<link>/<link>.obj`, stood up into the model frame) and an open-top proposal there closes at the highest link vertex within 5 cm of its footprint. Link volumes are placed after the links are exported, a refresh without the link bundles leaves them unplaced and warns.
+
+`arena-assets semantic places` works like `semantic seats`, in two steps:
+
+- **`propose`** asks Gemini which untagged objects of the kinds table, desk, counter, shelf, cabinet, cart or container (never chair, sofa, bench, stool or bed) can hold items and proposes the `hoi::place` tag. `--only` skips that name pass and needs no `GEMINI_API_KEY`. It then runs `place_volumes` on the built OBJ of each tagged object (`--renders`, a database root built with an obj model) and applies the rules below.
+- **`apply`** writes the tag and the kept volumes into the source annotations. It leaves `sit` alone, ignores `dropped` and skips objects that already have `place` unless `--overwrite` is given.
+
+An articulated object is read from the link meshes under `<renders>/<asset>/links/`: its static mesh, plus one pass per drawer link (the child of a prismatic joint of role drawer or none) whose volumes carry the `link`. Without those meshes the whole mesh is used, with a warning. A volume that crosses the whole mesh with every link closed, or with its drawer pulled out, is shrunk or dropped.
+
+Fixed rules then drop these volumes, with no model involved:
+
+- every volume of an object tagged `hoi::lie` (furniture to lie on) or of kind cookware or sanitary (hot or wet surface) or bag (soft goods)
+- the open top of an object of kind equipment, appliance, dispenser or digital_system (a housing top, its closed shelves and drawer volumes stay)
+- a closed volume narrower than 0.15 m (its footprint vanishes when inset by 7.5 cm) or under 0.15 m high
+- an open top under 0.05 m2, or where a 15 cm item fits on less than half its area (beam tops of a heap, lumpy scans)
+- a closed volume under 0.2 m high and less than 0.05 m above the object floor that is open on two opposite sides (fork pockets, gaps under a frame)
+
+Everything else is kept, tall open roofs included. The proposals file holds `{tag, place, dropped}` per object, `dropped` listing each volume with its reason for the review.
 
 ### Object mass
 

@@ -878,7 +878,38 @@ ModelConverter.register(ModelFormat.FBX)(
     )
 )
 
-ModelConverter.register(ModelFormat.DAE)(_ModelConverterExt.inline(CoordinateSystem.default(), bpy.ops.wm.collada_import, bpy.ops.wm.collada_export))
+
+@contextlib.contextmanager
+def _emission_images_on_base_color() -> typing.Iterator[None]:
+    """Moves an image that drives only a material's emission onto its base color, since COLLADA writes no emission texture."""
+    moved = []
+    for material in bpy.data.materials:
+        principled = _principled(material)
+        if principled is None:
+            continue
+        base, emission = principled.inputs["Base Color"], principled.inputs["Emission Color"]
+        if base.is_linked or not emission.is_linked or emission.links[0].from_node.type != "TEX_IMAGE":
+            continue
+        image = emission.links[0].from_socket
+        moved.append((material, base, emission, image, tuple(emission.default_value)))
+        material.node_tree.links.remove(emission.links[0])
+        emission.default_value = (0.0, 0.0, 0.0, 1.0)
+        material.node_tree.links.new(image, base)
+    try:
+        yield
+    finally:
+        for material, base, emission, image, value in moved:
+            material.node_tree.links.remove(base.links[0])
+            emission.default_value = value
+            material.node_tree.links.new(image, emission)
+
+
+def _collada_save(**options: typing.Any) -> None:
+    with _emission_images_on_base_color():
+        bpy.ops.wm.collada_export(**options)
+
+
+ModelConverter.register(ModelFormat.DAE)(_ModelConverterExt.inline(CoordinateSystem.default(), bpy.ops.wm.collada_import, _collada_save))
 
 
 def _collada_export(path: Path, objects: typing.Iterable[bpy.types.Object]) -> None:
@@ -886,7 +917,7 @@ def _collada_export(path: Path, objects: typing.Iterable[bpy.types.Object]) -> N
     try:
         for obj in objects:
             obj.select_set(True)
-        bpy.ops.wm.collada_export(filepath=str(path), selected=True)
+        _collada_save(filepath=str(path), selected=True)
     finally:
         bpy.ops.object.select_all(action="DESELECT")
 
@@ -922,7 +953,7 @@ def sdf_export(filepath: str):
             _collada_export(base_path / uri, objects)
             visuals.append((xml.sax.saxutils.escape(f"glow_{name}", {'"': "&quot;"}), uri, _sdf_material(bpy.data.materials[name])))
     else:
-        bpy.ops.wm.collada_export(filepath=str(base_path / f"{stem}.dae"))
+        _collada_save(filepath=str(base_path / f"{stem}.dae"))
     (base_path / f"{stem}.sdf").write_text(sdf_model(stem, visuals, plain=plain))
 
 

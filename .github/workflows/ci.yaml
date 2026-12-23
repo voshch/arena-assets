@@ -35,3 +35,16 @@ jobs:
       - run: uv sync --project src --frozen --extra db --extra test
       - run: uv pip install --python src/.venv --no-deps ./src
       - run: src/.venv/bin/pytest tests/
+
+  blender:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: blender/pyproject.toml
+      - run: uv venv blender/.venv
+      - run: uv pip install --python blender/.venv "./blender[test]"
+      - run: blender/.venv/bin/pytest blender/tests

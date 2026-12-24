@@ -2,11 +2,14 @@ import inspect
 import json
 import tempfile
 import typing
+from collections.abc import Iterable
 from pathlib import Path
 
 import typer
 
 from arena_assets.cli.utils import safe_echo
+
+_WITH_MODELS = ("object", "world")
 
 
 def _assets_root() -> Path | None:
@@ -81,6 +84,7 @@ def import_command(
     out: Path | None = typer.Option(None, "--out", "-o", help="Target root, default the imported root the resolvers read (shown by a bare import KIND SOURCE)"),
     cache: Path | None = typer.Option(None, "--cache", help="Download cache, default $ARENA_ASSETS_DIR/.import/SOURCE, else under the system temp dir"),
     as_json: bool = typer.Option(False, "--json", help="Machine-readable source or item listing", is_flag=True),
+    no_pieces: bool = typer.Option(False, "--no-pieces", help="Leave out the collision pieces MuJoCo needs, they are cut when the asset is first used", is_flag=True),
     param: list[str] = typer.Option([], "--param", help="NAME=VALUE passed to the source's importer, repeatable, a bad NAME lists the ones it takes"),
 ):
     """Import items of one kind from an upstream dataset into the asset layout the resolvers read.
@@ -127,15 +131,25 @@ def import_command(
         return
 
     out = out if out is not None else _default_out(importer_class)
+
+    from arena_assets.hulls import ship, shipping
+
+    def cut_pieces(folders: Iterable[Path]) -> None:
+        if kind not in _WITH_MODELS or no_pieces:
+            return
+        ship([folder for folder in folders if folder.is_dir()], lambda line: safe_echo(line, ctx))
+
     if all_:
         try:
             names = list(importer.items())
             safe_echo(f"Importing {len(names)} {kind} item(s) from {source}", ctx)
-            imported = importer.import_items(names, out)
+            with shipping(not no_pieces):
+                imported = importer.import_items(names, out)
         except ITEM_ERRORS as error:
             raise _fail(f"{kind} {source}: {reason(error)}") from error
         for path in imported.values():
             print(path)
+        cut_pieces(imported.values())
         failed = len([item for item in names if item not in imported])
         if failed:
             raise _fail(f"imported {len(imported)} {kind} item(s) from {source}, {failed} failed, the warnings above name them")
@@ -144,11 +158,14 @@ def import_command(
     for item in items:
         safe_echo(f"Importing {kind} {source} {item}", ctx)
         try:
-            print(importer.import_item(item, out))
+            with shipping(not no_pieces):
+                path = importer.import_item(item, out)
+            print(path)
         except (KeyError, ValueError) as error:
             raise typer.BadParameter(reason(error), param_hint="ITEM") from error
         except ITEM_ERRORS as error:
             raise _fail(f"{kind} {source} {item}: {reason(error)}") from error
+        cut_pieces([path])
 
 
 def add_to_cmd(cmd: typer.Typer):

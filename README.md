@@ -341,6 +341,15 @@ arena-assets collider ./assets/Common/Object/<name> --remove
 - Running it again replaces the collider. `--remove` takes it out of the models, which then collide as they were built, and deletes `<name>.collider.obj` and the annotation entry.
 - `arena asset push object <name>` publishes the changed models with the bundle.
 
+### Collision pieces
+
+MuJoCo collides a mesh as convex pieces. `arena launch` cuts the missing ones before it starts and keeps them in `$ARENA_DATA_DIR/cache/hulls`. The cut aims at an error of 2 % of the mesh's longest side, between 3 and 30 mm, with at most 512 pieces per file.
+
+- `arena preload <world>` cuts a world ahead of time, `arena-assets pieces PATH` a folder of assets.
+- `arena asset import`, `arena asset push` and `arena-assets db build` write `<mesh file>.hulls.obj` beside the mesh, which ships the pieces with the model. `--no-pieces` skips that on import.
+- `collision: simple` in an object's `annotation.yaml` keeps one hull per connected part.
+- A mesh whose cut fails collides as one hull. The log names it, and the next start tries again.
+
 ## If your materials are missing in the output model
 
 USD files can contain embedded MDL materials, which need to be baked before Blender can bake them correctly.

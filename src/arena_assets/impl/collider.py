@@ -12,11 +12,12 @@ import numpy as np
 import yaml
 from pxr import Gf, Sdf, Tf, Usd, UsdGeom, UsdPhysics, Vt
 
+from arena_assets.hulls import COLLIDER_SUFFIX
 from arena_assets.impl import ANNOTATION_NAME
 from arena_assets.utils.mesh_io import MeshError, read_mesh
 from arena_assets.utils.ModelConverter import sdf_model
 
-SUFFIX = ".collider.obj"
+SUFFIX = COLLIDER_SUFFIX
 FIELD = "collider"
 PRIM = "collider"
 USD_FORMATS = ("usdz", "usd", "usda", "usdc")

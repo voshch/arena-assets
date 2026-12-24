@@ -16,6 +16,7 @@ import yaml
 from cattrs.gen import make_dict_structure_fn, make_dict_unstructure_fn, override
 
 from arena_assets import semantic
+from arena_assets.hulls import SUFFIX, Shape, ship
 from arena_assets.impl import ANNOTATION_NAME, AssetType, Face, SpatialAnnotation, collider, converter
 from arena_assets.impl import articulation as link_bundles
 from arena_assets.impl.affordance import Affordances, structure_affordances, unstructure_affordances
@@ -302,6 +303,7 @@ def carry_volumes(volumes: list[Volume], built: list[Volume]) -> list[Volume]:
 class ObjectAnnotation(SpatialAnnotation):
     lights: list[ObjectLight] = attrs.field(factory=list, converter=_structure_lights, validator=_unique_names)
     collider: str = ""
+    collision: str = attrs.field(default="", validator=attrs.validators.in_(("", *Shape)))
     affordances: Affordances = attrs.field(factory=dict, converter=structure_affordances)
     articulation: Articulation | None = attrs.field(default=None, converter=structure_articulation)
     mass: float | None = attrs.field(default=None, converter=attrs.converters.optional(float), validator=attrs.validators.optional(attrs.validators.gt(0.0)))
@@ -343,6 +345,8 @@ class ObjectAnnotation(SpatialAnnotation):
             metadata["lights"] = json.dumps(converter.unstructure(self.lights))
         if self.collider:
             metadata["collider"] = self.collider
+        if self.collision:
+            metadata["collision"] = self.collision
         if self.affordances:
             metadata["affordances"] = json.dumps(unstructure_affordances(self.affordances))
         metadata["articulated"] = self.articulation is not None
@@ -358,6 +362,7 @@ class ObjectAnnotation(SpatialAnnotation):
         if lights := metadata.get("lights"):
             annotation.lights = json.loads(lights)
         annotation.collider = metadata.get("collider", "")
+        annotation.collision = metadata.get("collision", "")
         if (mass := metadata.get("mass")) is not None:
             annotation.mass = float(mass)
         if affordances := metadata.get("affordances"):
@@ -431,7 +436,7 @@ converter.register_unstructure_hook(ObjectLight, make_dict_unstructure_fn(Object
 converter.register_structure_hook(ObjectAnnotation, make_dict_structure_fn(ObjectAnnotation, converter, _cattrs_detailed_validation=False))
 converter.register_unstructure_hook(
     ObjectAnnotation,
-    make_dict_unstructure_fn(ObjectAnnotation, converter, lights=override(omit_if_default=True), collider=override(omit_if_default=True), affordances=override(omit_if_default=True, unstruct_hook=unstructure_affordances), articulation=override(omit_if_default=True, unstruct_hook=unstructure_articulation), mass=override(omit_if_default=True)),
+    make_dict_unstructure_fn(ObjectAnnotation, converter, lights=override(omit_if_default=True), collider=override(omit_if_default=True), collision=override(omit_if_default=True), affordances=override(omit_if_default=True, unstruct_hook=unstructure_affordances), articulation=override(omit_if_default=True, unstruct_hook=unstructure_articulation), mass=override(omit_if_default=True)),
 )
 
 
@@ -449,6 +454,9 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
             self._pre.append(self._blender.start)
             self._pre.append(self._resolve_formats)
         self._post.append(self._blender.close)
+        self._built: list[Path] = []
+        self._pipeline.append(lambda annotation: self._built.append(self.output_path / annotation.path))
+        self._post.append(self._cut_pieces)
 
         def store_db(annotation: ObjectAnnotation) -> None:
             self._db.store(AssetType.OBJECT.value, annotation)
@@ -520,7 +528,7 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                 )
                 for walk in os.walk(annotation.path)
                 for f in walk[2]
-                if f.endswith(ModelConverter.exts()) and os.path.normpath(os.path.join(os.path.relpath(walk[0], annotation.path), f)) != os.path.normpath(annotation.collider or ".")
+                if f.endswith(ModelConverter.exts()) and not f.endswith(SUFFIX) and os.path.normpath(os.path.join(os.path.relpath(walk[0], annotation.path), f)) != os.path.normpath(annotation.collider or ".")
             ),
             None,
         )
@@ -674,6 +682,9 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
             raise
         saved = self._blender.run([("save_link", link, str(link_bundles.link_dir(dest, link) / f"{link}.{ext}")) for link in boxes for ext in link_bundles.link_formats(self._formats)])
         return boxes, [split, saved]
+
+    def _cut_pieces(self) -> None:
+        ship([bundle for bundle in self._built if bundle.is_dir()], logger.info)
 
     enable = OptionRegistry()
 

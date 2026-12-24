@@ -21,6 +21,10 @@ dependencies = [
     "numpy>=1.26",
     "shapely>=2.1",
     "pillow",
+    "coacd",
+    "fast-simplification>=0.1.9",
+    "scipy",
+    "trimesh>=4,<5",
 ]
 dynamic = ["scripts"]
 

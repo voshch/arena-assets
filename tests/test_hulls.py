@@ -367,3 +367,30 @@ def test_the_worker_answers_one_line_per_mesh(tmp_path: Path):
     first, second = done.stdout.splitlines()
     assert first == "ok"
     assert second.startswith("FileNotFoundError")
+
+
+def test_a_digest_is_kept_for_the_next_process_until_the_file_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data_dir: Path):
+    mesh, index = tmp_path / "mesh.obj", data_dir / "cache" / "digests.tsv"
+    mesh.write_text("first")
+    first = hulls.content_digest([mesh])
+    assert not index.exists()
+    now = time.time_ns()
+    monkeypatch.setattr(time, "time_ns", lambda: now + 10 * 10**9)
+    assert hulls.content_digest([mesh]) == first
+    digest, stamp, path = index.read_text().rstrip("\n").split("\t")
+    assert path == str(mesh)
+
+    index.write_text(f"{'0' * 64}\t{stamp}\t{path}\n")
+    script = "import sys, pathlib; from arena_assets import hulls; print(hulls.content_digest([pathlib.Path(sys.argv[1])]))"
+
+    def next_process() -> str:
+        return subprocess.run([sys.executable, "-c", script, str(mesh)], capture_output=True, text=True, check=True).stdout.strip()
+
+    assert next_process() != first
+    date = mesh.stat().st_mtime_ns
+    mesh.write_text("other")
+    os.utime(mesh, ns=(date, date))
+    other = next_process()
+    assert other == hulls.content_digest([mesh]) != first
+    mesh.write_text("first")
+    assert next_process() == first

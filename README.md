@@ -343,7 +343,7 @@ arena-assets collider ./assets/Common/Object/<name> --remove
 
 ### Collision pieces
 
-MuJoCo collides a mesh as convex pieces. `arena launch` cuts the missing ones before it starts and keeps them in `$ARENA_DATA_DIR/cache/hulls`. A COLLADA mesh is cut in meters, scaled by the `<unit>` it declares. The cut aims at an error of 2 % of the mesh's longest side, between 3 and 30 mm, with at most 512 pieces per file.
+MuJoCo collides a mesh as convex pieces. `arena launch` cuts the missing ones before it starts and keeps them in `$ARENA_DATA_DIR/cache/hulls`. A mesh is read again only when its size or dates changed, `$ARENA_DATA_DIR/cache/digests.tsv` keeps the digests. A COLLADA mesh is cut in meters, scaled by the `<unit>` it declares. The cut aims at an error of 2 % of the mesh's longest side, between 3 and 30 mm, with at most 512 pieces per file.
 
 - `arena preload <world>` cuts a world ahead of time, `arena-assets pieces PATH` a folder of assets.
 - `arena asset import`, `arena asset push` and `arena-assets db build` write `<mesh file>.hulls.obj` beside the mesh, which ships the pieces with the model. `--no-pieces` skips that on import.

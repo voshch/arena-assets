@@ -27,6 +27,8 @@ FORMAT = f"# arena-hulls/{VERSION}"
 SUFFIX = ".hulls.obj"
 COLLIDER_SUFFIX = ".collider.obj"
 _STALE_S = 30 * 86400.0
+_SETTLED_NS = 2 * 10**9
+_INDEX_BYTES = 16 * 2**20
 _ENTRY = re.compile(r"^[0-9a-f]{64}(\.fallback)?\.obj$")
 
 logger = logging.getLogger(__name__)
@@ -62,18 +64,57 @@ def _geometry_files(source: Path) -> list[Path]:
     return [source, *(source.parent / unquote(uri) for uri in uris if uri and not uri.startswith("data:"))]
 
 
-@functools.lru_cache(maxsize=4096)
-def _digest(files: tuple[tuple[str, int, int], ...]) -> str:
-    digest = hashlib.sha256()
-    for path, _, _ in files:
+def _stamp(path: Path) -> str:
+    """Size and dates of path, which change with its content."""
+    stat = path.stat()
+    return f"{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+
+
+def _index() -> Path:
+    return cache_dir("digests.tsv")
+
+
+@functools.lru_cache(maxsize=1)
+def _known(index: Path) -> dict[tuple[str, str], str]:
+    """The digests index keeps of earlier processes, by path and stamp."""
+    try:
+        rows = [line.split("\t") for line in index.read_text().splitlines()]
+    except (OSError, UnicodeDecodeError):
+        return {}
+    return {(path, stamp): digest for digest, stamp, path in (row for row in rows if len(row) == 3) if len(digest) == 64}
+
+
+def _remember(path: str, stamp: str, digest: str) -> None:
+    """Append one row to the index in a single write, so that processes do not mix theirs."""
+    if "\n" in path or "\t" in path:
+        return
+    with _ignoring_disk():
+        _index().parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(_index(), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(handle, f"{digest}\t{stamp}\t{path}\n".encode())
+        finally:
+            os.close(handle)
+
+
+def _file_digest(path: Path) -> str:
+    name, stamp = os.path.abspath(path), _stamp(path)
+    known = _known(_index())
+    if (digest := known.get((name, stamp))) is None:
         with open(path, "rb") as fh:
-            digest.update(hashlib.file_digest(fh, "sha256").digest())
-    return digest.hexdigest()
+            digest = hashlib.file_digest(fh, "sha256").hexdigest()
+        if _stamp(path) == stamp and time.time_ns() - path.stat().st_ctime_ns > _SETTLED_NS:
+            known[name, stamp] = digest
+            _remember(name, stamp, digest)
+    return digest
 
 
 def content_digest(files: Sequence[Path]) -> str:
-    """Digest of the bytes of files in their order, read again only when a file changed."""
-    return _digest(tuple((str(path), stat.st_mtime_ns, stat.st_size) for path in files for stat in (path.stat(),)))
+    """Digest of the bytes of files in their order, a file is read again only when its size or dates changed."""
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(bytes.fromhex(_file_digest(path)))
+    return digest.hexdigest()
 
 
 def key(source: Path, shape: Shape = Shape.EXACT) -> str:
@@ -193,6 +234,9 @@ def clean(now: float | None = None) -> int:
     """Delete cached pieces nobody read for 30 days, the count of them."""
     limit = (time.time() if now is None else now) - _STALE_S
     gone = 0
+    with _ignoring_disk():
+        if _index().stat().st_size > _INDEX_BYTES:
+            _index().unlink()
     for path in cache_dir().glob("*.obj") if cache_dir().is_dir() else ():
         with _ignoring_disk():
             if _ENTRY.match(path.name) and path.stat().st_mtime < limit:

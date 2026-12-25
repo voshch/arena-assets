@@ -4,7 +4,7 @@ import atexit
 import logging
 import sys
 
-import enlighten  # pyright: ignore[reportMissingImports]
+import enlighten
 
 logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stderr)
 _logger = logging.getLogger()

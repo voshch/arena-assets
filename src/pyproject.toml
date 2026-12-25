@@ -10,7 +10,7 @@ authors = [
     { name = "kuro", email = "giang.nht108201@gmail.com" },
     { name = "Vova Shcherbyna", email = "dev@voshch.dev" },
 ]
-requires-python = "==3.12.*"
+requires-python = ">=3.12"
 dependencies = [
     "pyyaml>=6.0",
     "attrs>=25.3",

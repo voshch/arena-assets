@@ -10,7 +10,7 @@ Build, query, and manage 3D model databases for [Arena](https://github.com/Arena
 pip install "./src[db]"
 ```
 
-Python 3.12. The `db` extra (ChromaDB) is needed for `db build`, `db query` and `db list`, everything else runs without it.
+Python 3.12 or newer. The `db` extra (ChromaDB) is needed for `db build`, `db query` and `db list`, everything else runs without it.
 
 Model conversion (building objects, human previews, importing object datasets) runs in Blender, which only ships for Python 3.11. It lives in its own package, [`blender/`](blender), and runs as a worker process:
 

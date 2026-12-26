@@ -63,6 +63,10 @@ Each type is discovered under its own directory of the dataset (`Object`, `Mater
 
 `--overwrite` controls re-building: `skip` (default) keeps existing entries, `overwrite` rebuilds them, `annotations` only refreshes annotations.
 
+### Material looks
+
+A material's `annotation.yaml` may carry the look that simulators without MDL give it: `texture` and `normal_texture`, pictures by their path inside the material, `color` as `"#RRGGBB"`, the surface color or with a `texture` the factor on the picture, and `texture_size`, the `[width, height]` in meters one picture covers. The build skips a material whose keys do not hold, with the reason in the log.
+
 ### Object lights
 
 An object's `annotation.yaml` may carry `lights:`, one entry per light it emits: `name` (default `light`), `fixture` (`bulb`, `spot`, `downlight`, `panel` or `tube`), `pose` in the frame of the built model as `[[x, y, z], [w, x, y, z]]` or `[[x, y, z], [roll, pitch, yaw]]` (the light emits along the local -z axis of that pose, so `[1, 0, 0, 0]` shines straight down), `lumens`, `cct_K` (default 6500), for a spot `cone_deg`, and on an articulated object `link`. The build fills it from the lights of the source model (point lights become bulbs, spots keep their cone, area lights become panels or downlights, suns are skipped) unless the source annotation already lists lights, and strips the lights from every exported model, so the annotation is the only place an object's light lives. glTF sources carry point and spot lights, USD sources also carry area lights.

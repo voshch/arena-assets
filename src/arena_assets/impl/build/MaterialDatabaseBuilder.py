@@ -6,8 +6,9 @@ import shutil
 from pathlib import Path
 
 import attrs
+import cattrs.gen
 
-from arena_assets.impl import ANNOTATION_NAME, Annotation, AssetType
+from arena_assets.impl import ANNOTATION_NAME, Annotation, AssetType, converter
 from arena_assets.utils.logging import get_logger
 from arena_assets.utils.texture import MAX_TEXTURE_PX, limit_images
 
@@ -18,7 +19,16 @@ logger = get_logger("build.material")
 
 @attrs.define
 class MaterialAnnotation(Annotation):
-    pass
+    """A material and the look simulators without MDL give it: pictures by their path inside it, `color` alone or as the factor on the picture, `texture_size` in meters."""
+
+    texture: str | None = None
+    normal_texture: str | None = None
+    color: str | None = attrs.field(default=None, validator=attrs.validators.optional(attrs.validators.matches_re(r"#[0-9A-Fa-f]{6}")))
+    texture_size: tuple[float, float] | None = attrs.field(default=None, validator=attrs.validators.optional(attrs.validators.deep_iterable(attrs.validators.gt(0))))
+
+
+_LOOK_KEYS = ("texture", "normal_texture", "color", "texture_size")
+converter.register_unstructure_hook(MaterialAnnotation, cattrs.gen.make_dict_unstructure_fn(MaterialAnnotation, converter, **{key: cattrs.gen.override(omit_if_default=True) for key in _LOOK_KEYS}))
 
 
 class MaterialDatabaseBuilder(DatabaseBuilder[MaterialAnnotation]):
@@ -33,6 +43,16 @@ class MaterialDatabaseBuilder(DatabaseBuilder[MaterialAnnotation]):
 
         self._pipeline.append(store_db)
         self._max_texture = MAX_TEXTURE_PX
+
+    @classmethod
+    def read_annotation_file(cls, dir_path: Path) -> MaterialAnnotation | Exception:
+        annotation = super().read_annotation_file(dir_path)
+        if isinstance(annotation, Exception):
+            return annotation
+        for key, picture in (("texture", annotation.texture), ("normal_texture", annotation.normal_texture)):
+            if picture is not None and not ((dir_path / picture).is_file() and (dir_path / picture).resolve().is_relative_to(dir_path.resolve())):
+                return ValueError(f"{key} {picture!r} is no file of the material {dir_path.name}")
+        return annotation
 
     def process_entity(self, annotation, dest):
         try:

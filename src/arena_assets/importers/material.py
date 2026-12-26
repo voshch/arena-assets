@@ -68,14 +68,14 @@ def mdl(name: str, textures: dict[str, str]) -> str:
     return f"mdl 1.4;\n\nimport ::OmniPBR::OmniPBR;\nimport ::tex::gamma_mode;\n\nexport material {name}(*)\n = ::OmniPBR::OmniPBR(\n{body});\n"
 
 
-def annotate(path: Path, name: str, description: str, tags: list[str]) -> None:
-    """Write the annotation of a staged material, the first tag naming a material kind of the taxonomy, singular or a simple plural, as its kind."""
+def annotate(path: Path, name: str, description: str, tags: list[str], look: dict[str, str]) -> None:
+    """Write the annotation of a staged material with the keys of its look, the first tag naming a material kind of the taxonomy, singular or a simple plural, as its kind."""
     spec = load_spec()
     kinds = spec.facets["kind"].values_for(ASSET_CLASS)
     named = {tag: tag if tag in kinds else tag[:-1] for tag in tags if tag in kinds or (tag.endswith("s") and tag[:-1] in kinds)}
     first = next(iter(named), None)
     with open(path, "w") as f:
-        yaml.safe_dump({"name": name, "desc": description, "tags": [f"kind::{named[tag]}" if tag == first else tag for tag in tags]}, f, sort_keys=True)
+        yaml.safe_dump({"name": name, "desc": description, "tags": [f"kind::{named[tag]}" if tag == first else tag for tag in tags], **look}, f, sort_keys=True)
     fixes.fix_file(path, spec)
 
 
@@ -95,7 +95,8 @@ def stage(name: str, maps: Maps, description: str, tags: list[str], dataset: Pat
         shutil.copyfile(src, source / relpath)
         textures[slot] = f"./{relpath}"
     (source / f"{name}.mdl").write_text(mdl(name, textures))
-    annotate(source / ANNOTATION_NAME, name, description, tags)
+    look = {key: textures[slot].removeprefix("./") for key, slot in (("texture", "color"), ("normal_texture", "normal")) if slot in textures}
+    annotate(source / ANNOTATION_NAME, name, description, tags, look)
     return source
 
 

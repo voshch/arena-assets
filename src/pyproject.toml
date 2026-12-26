@@ -25,6 +25,7 @@ dependencies = [
     "fast-simplification>=0.1.9",
     "scipy",
     "trimesh>=4,<5",
+    "pycollada",
 ]
 dynamic = ["scripts"]
 

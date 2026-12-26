@@ -19,6 +19,8 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, KDTree, QhullError
 
+from arena_assets.utils.mesh_io import load_in_meters
+
 _TOLERANCE = 0.002
 _WELD = 0.05
 _TOP_COVER = 0.9
@@ -408,7 +410,7 @@ def cut(meshes: Sequence[trimesh.Trimesh], limit: float | None = None, most: int
 
 def load(source: Path) -> list[trimesh.Trimesh]:
     """Triangle meshes of a file in its model frame, ValueError without one."""
-    loaded = trimesh.load(str(source))
+    loaded = load_in_meters(source)
     meshes = loaded.dump(concatenate=False) if isinstance(loaded, trimesh.Scene) else [loaded]
     meshes = [mesh for mesh in meshes if isinstance(mesh, trimesh.Trimesh) and len(mesh.faces)]
     if not meshes:

@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from arena_assets.impl import ANNOTATION_NAME, DATABASE_NAME
+from arena_assets.impl import ANNOTATION_NAME, DATABASE_NAME, AssetType
+from arena_assets.impl.build import DatabaseBuilder
 from arena_assets.importers import ATTRIBUTION_FILE, IMPORTERS, read_attribution
 from arena_assets.importers.ambientcg import AmbientCG
 from arena_assets.importers.material import Maps, MaterialImporter, mdl, stage
@@ -106,6 +107,7 @@ def test_stage_lays_the_maps_out_under_the_material_name(tmp_path):
     raw = yaml.safe_load((source / ANNOTATION_NAME).read_text())
     assert (raw["name"], raw["desc"], raw["asa"]) == ("Oak_Floor", "oak floor", CURRENT_ASA)
     assert raw["tags"] == ["domain::common", "kind::wood", "origin::test", "floor"]
+    assert (raw["texture"], raw["normal_texture"]) == ("Oak_Floor/Oak_Floor_BaseColor.jpg", "Oak_Floor/Oak_Floor_N.png")
 
 
 def test_stage_takes_the_kind_from_a_plural_tag_before_a_later_kind(tmp_path):
@@ -122,6 +124,21 @@ def test_stage_refuses_a_name_that_is_no_mdl_identifier(tmp_path, name):
     with pytest.raises(ValueError, match="is no MDL identifier"):
         stage(name, Maps(color=color), "", [], tmp_path / "dataset")
     assert not (tmp_path / "dataset").exists()
+
+
+def test_a_build_keeps_the_look_and_skips_one_that_does_not_hold(tmp_path):
+    looks = {"Good": {"texture": "a.jpg", "color": "#B0ADAA", "texture_size": [0.8, 0.5]}, "Plain": {}, "Named": {"color": "red"}, "Lost": {"texture": "b.jpg"}, "Outside": {"texture": "../Good/a.jpg"}, "Flat": {"texture": "a.jpg", "texture_size": [0, 1]}}
+    for name, look in looks.items():
+        source = tmp_path / "in" / "Material" / name
+        source.mkdir(parents=True)
+        (source / f"{name}.mdl").write_text("")
+        (source / "a.jpg").write_bytes(b"a")
+        (source / ANNOTATION_NAME).write_text(yaml.safe_dump(look))
+    DatabaseBuilder.Builder(AssetType.MATERIAL)(input_path=tmp_path / "in", output_path=tmp_path / "out").build()
+    built = {path.parent.name: yaml.safe_load(path.read_text()) for path in (tmp_path / "out").rglob(ANNOTATION_NAME)}
+    assert set(built) == {"Good", "Plain"}
+    assert {key: built["Good"][key] for key in looks["Good"]} == looks["Good"]
+    assert not {"texture", "normal_texture", "color", "texture_size"} & set(built["Plain"])
 
 
 def test_polyhaven_lists_the_textures(host, tmp_path):

@@ -6,7 +6,6 @@ import sys
 
 import enlighten  # pyright: ignore[reportMissingImports]
 
-logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stderr)
 _logger = logging.getLogger()
 _manager = enlighten.get_manager(stream=sys.stderr, enabled=True)
 

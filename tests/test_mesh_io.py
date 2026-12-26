@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from arena_assets.utils.mesh_io import MeshError, read_mesh
+from arena_assets.utils.mesh_io import MeshError, collada_meter, load_in_meters, read_mesh
 
 POINTS = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.5], [0.0, 1.0, 0.5], [0.5, 0.5, 2.0]])
 QUAD = [0, 1, 2, 3]
@@ -108,3 +108,35 @@ def test_file_without_ply_header_is_refused(tmp_path):
     path.write_bytes(b"not a mesh at all")
     with pytest.raises(MeshError, match="has no PLY header"):
         read_mesh(path)
+
+
+def collada_triangle(path: Path, meter: str) -> Path:
+    path.write_text(
+        f'''<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><unit name="unit" meter="{meter}"/><up_axis>Z_UP</up_axis></asset>
+  <library_geometries><geometry id="g"><mesh>
+    <source id="p"><float_array id="pa" count="9">0 0 0 90 0 0 0 25 25</float_array>
+      <technique_common><accessor source="#pa" count="3" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+    <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+    <triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="s"><node id="n"><instance_geometry url="#g"/></node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#s"/></scene>
+</COLLADA>
+'''
+    )
+    return path
+
+
+def test_a_collada_file_in_millimeters_loads_in_meters(tmp_path: Path):
+    path = collada_triangle(tmp_path / "camera.dae", "0.001")
+    assert collada_meter(path) == 0.001
+    assert load_in_meters(path).extents == pytest.approx([0.09, 0.025, 0.025])
+
+
+def test_a_collada_file_in_meters_and_other_formats_keep_their_size(tmp_path: Path):
+    path = collada_triangle(tmp_path / "camera.dae", "1")
+    assert collada_meter(path) == 1.0
+    assert load_in_meters(path).extents == pytest.approx([90.0, 25.0, 25.0])
+    assert collada_meter(binary_ply(tmp_path / "solid.ply", "<", TRIANGLES)) == 1.0

@@ -1,10 +1,17 @@
-"""Read triangle meshes from Wavefront OBJ and Stanford PLY files."""
+"""Read triangle meshes from Wavefront OBJ and Stanford PLY files, and load any mesh file in meters."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from trimesh.parent import Geometry
+
+_COLLADA_UNIT = re.compile(rb'<unit\b[^>]*\bmeter\s*=\s*["\']([^"\']+)')
 
 PLY_TYPES = {
     "char": "i1",
@@ -151,3 +158,22 @@ def read_mesh(path: Path) -> tuple[np.ndarray, np.ndarray]:
     if triangles.min() < 0 or triangles.max() >= len(points):
         raise MeshError(f"{path} has a face that names a vertex outside its {len(points)} vertices")
     return points, triangles
+
+
+def collada_meter(path: Path) -> float:
+    """Meters per unit that the asset block of a collada file declares, 1 for every other file."""
+    if path.suffix.lower() != ".dae":
+        return 1.0
+    with open(path, "rb") as fh:
+        found = _COLLADA_UNIT.search(fh.read(1 << 16))
+    return float(found.group(1)) if found else 1.0
+
+
+def load_in_meters(path: Path) -> Geometry:
+    """A mesh file as trimesh loads it, scaled to meters by its collada unit."""
+    import trimesh
+
+    loaded = trimesh.load(str(path))
+    if (meter := collada_meter(path)) != 1.0:
+        loaded.apply_scale(meter)
+    return loaded

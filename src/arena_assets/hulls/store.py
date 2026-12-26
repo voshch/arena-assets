@@ -20,6 +20,8 @@ from urllib.parse import unquote
 
 import numpy as np
 
+from arena_assets.utils.mesh_io import collada_meter
+
 VERSION = 6
 FORMAT = f"# arena-hulls/{VERSION}"
 SUFFIX = ".hulls.obj"
@@ -75,8 +77,10 @@ def content_digest(files: Sequence[Path]) -> str:
 
 
 def key(source: Path, shape: Shape = Shape.EXACT) -> str:
-    """Digest of the geometry of source, the cutter's version and shape, the same for equal files wherever they lie."""
-    return hashlib.sha256(f"{content_digest(_geometry_files(source))}|{VERSION}|{shape.value}|{source.suffix.lower()}".encode()).hexdigest()
+    """Digest of the geometry of source, the cutter's version and shape, and a collada unit other than meters, the same for equal files wherever they lie."""
+    meter = collada_meter(source)
+    unit = "" if meter == 1.0 else f"|{meter}"
+    return hashlib.sha256(f"{content_digest(_geometry_files(source))}|{VERSION}|{shape.value}|{source.suffix.lower()}{unit}".encode()).hexdigest()
 
 
 def write(path: Path, digest: str, hulls: Hulls) -> None:

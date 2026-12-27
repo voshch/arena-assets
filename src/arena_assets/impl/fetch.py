@@ -513,6 +513,8 @@ def fetch_database(
 ) -> None:
     """Download files from multiple paths of an asset store source.
 
+    A path that is already in the destination is compared with the current index of the store, never with a cached one.
+
     Args:
         bucket: The source to download from, `<bucket>[/<folder>]`
         bucket_paths: List of paths inside the source to download
@@ -523,6 +525,8 @@ def fetch_database(
     logger = get_logger("fetch")
     try:
         b = Bucket(bucket)
+        if any(os.path.isdir(os.path.join(destination, path.strip("/"))) for path in bucket_paths):
+            b._refresh()
         os.makedirs(destination, exist_ok=True)
 
         logger.info("Scanning %d path(s) for files...", len(bucket_paths))

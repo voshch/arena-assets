@@ -34,7 +34,7 @@ arena-assets net default list
 arena-assets net arena-public browse Common/Object
 
 # download assets into a local directory
-arena-assets net default fetch -o ./models Common/Material/ABS_Hard_Leather
+arena-assets net default fetch -o ./models Common/Material/Oak_Planks
 
 # only download specific model formats, skip annotations
 arena-assets net default fetch -o ./models --format usdz --no-annotation

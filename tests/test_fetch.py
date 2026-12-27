@@ -146,3 +146,28 @@ def test_object_listed_but_gone_from_the_store_is_skipped(bucket, tmp_path):
     fetch_database("bkt", ["a"], str(tmp_path))
     assert (tmp_path / "a/x.obj").read_bytes() == b"1"
     assert not list((tmp_path / "a").glob("y.obj*"))
+
+
+def test_a_folder_that_is_already_there_is_fetched_by_the_index_of_the_store(store, tmp_path):
+    store.put("arena-public", "a/x.png", b"old")
+    fetch_database("arena-public", ["a"], str(tmp_path))
+    store.put("arena-public", "a/x.png", b"new")
+    fetch_database("arena-public", ["a"], str(tmp_path))
+    assert (tmp_path / "a/x.png").read_bytes() == b"new"
+
+
+def test_new_folders_share_the_cached_index(store, tmp_path):
+    for name in ("a", "b"):
+        store.put("arena-public", f"{name}/x.png", b"1")
+    fetch_database("arena-public", ["a"], str(tmp_path))
+    fetch_database("arena-public", ["b"], str(tmp_path))
+    assert len(store.seen("GET", "/arena-public/index.json")) == 1
+
+
+def test_a_folder_that_is_already_there_is_not_confirmed_without_the_store(store, tmp_path, monkeypatch):
+    store.put("arena-public", "a/x.png", b"1")
+    fetch_database("arena-public", ["a"], str(tmp_path))
+    monkeypatch.setenv("ARENA_ASSETS_URL", "http://127.0.0.1:9")
+    with pytest.raises(StoreError):
+        fetch_database("arena-public", ["a"], str(tmp_path))
+    assert (tmp_path / "a/x.png").read_bytes() == b"1"

@@ -112,7 +112,7 @@ def test_place_slot_falls_back_without_a_seat_surface():
 def test_place_slot_puts_an_empty_slot_at_the_bbox_center_without_a_seat_surface():
     flat = mesh((-0.5, 0.5, -0.5, 0.5, 0.0, 0.1))
     slot = place_slot(source_slot({"yaw": "+y"}), *flat, BoundingBox(((-0.5, 0.5), (-0.5, 0.5), (0.0, 0.1))), Face.NEG_Y, recompute=False, label="mat")
-    assert list(slot.bbox) == pytest.approx([(-0.225, 0.225), (-0.225, 0.225), (0.0, 0.1)])
+    assert [bound for axis in slot.bbox for bound in axis] == pytest.approx([-0.225, 0.225, -0.225, 0.225, 0.0, 0.1])
     assert slot.facing.serialize() == "+y"
 
 

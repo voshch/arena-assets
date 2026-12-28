@@ -12,32 +12,32 @@ authors = [
 ]
 requires-python = "==3.12.*"
 dependencies = [
-    "pyyaml>=6.0",
+    "pyyaml>=6.0,<7",
     "attrs>=25.3",
     "cattrs>=25.2",
-    "typer>=0.19",
-    "enlighten>=1.14",
+    "typer~=0.29.5",
+    "enlighten~=1.14",
     "usd-core>=26.3",
-    "numpy>=1.26",
-    "shapely>=2.1",
-    "pillow",
-    "coacd",
-    "fast-simplification>=0.1.9",
-    "scipy",
-    "trimesh>=4,<5",
-    "pycollada",
+    "numpy~=2.5",
+    "shapely~=2.2",
+    "pillow>=13.0,<14",
+    "coacd>=1.0,<2",
+    "fast-simplification~=0.2.0",
+    "scipy~=1.18",
+    "trimesh~=4.12",
+    "pycollada~=0.9.3",
 ]
 dynamic = ["scripts"]
 
 [project.optional-dependencies]
 db = [
-    "chromadb>=1.0.21",
+    "chromadb~=1.5",
 ]
 vlm = [
-    "google-genai~=2.32",
+    "google-genai~=2.34",
 ]
 test = [
-    "pytest>=8",
+    "pytest~=9.2",
 ]
 
 [project.urls]

@@ -592,7 +592,10 @@ def fetch_database(
                 if prefix:
                     prefix += "/"
                 relative_blob_path = blob_name[len(prefix) :] if prefix and blob_name.startswith(prefix) else blob_name
-                local_file_path = os.path.join(destination, prefix, relative_blob_path.lstrip("/"))
+                relative_file_path = os.path.join(prefix, relative_blob_path.lstrip("/"))
+                if ".." in PurePosixPath(relative_file_path).parts:
+                    raise StoreError(f"{bucket}/{blob_name}: refusing a name that leaves its folder")
+                local_file_path = os.path.join(destination, relative_file_path)
 
                 if os.path.exists(local_file_path) and os.path.getsize(local_file_path) == blob_size and sha256_of(local_file_path) == blob.get("sha256"):
                     logger.info(

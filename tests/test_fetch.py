@@ -71,6 +71,15 @@ def test_absolute_blob_name_stays_contained(bucket, tmp_path):
     assert (tmp_path / "etc/passwd").read_bytes() == b"pwned"
 
 
+@pytest.mark.parametrize(("name", "asked"), [("a/../../escaped", "a"), ("a/../b/x.obj", "a"), ("../escaped", ".."), ("/../escaped", "")])
+def test_a_name_that_leaves_its_folder_downloads_nothing(bucket, tmp_path, name, asked):
+    bucket.put("bkt", name, b"bad")
+    bucket.put("bkt", "a/good.obj", b"good")
+    with pytest.raises(StoreError, match="refusing a name that leaves its folder"):
+        fetch_database("bkt", [asked], str(tmp_path / "cache"))
+    assert not [path for path in tmp_path.rglob("*") if path.is_file() and path.parent.name != ".index"]
+
+
 def test_format_filter(bucket, tmp_path):
     bucket.put("bkt", "a/model.obj", b"1")
     bucket.put("bkt", "a/model.fbx", b"2")

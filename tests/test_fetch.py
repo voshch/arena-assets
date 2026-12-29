@@ -164,6 +164,17 @@ def test_new_folders_share_the_cached_index(store, tmp_path):
     assert len(store.seen("GET", "/arena-public/index.json")) == 1
 
 
+@pytest.mark.parametrize("replacement", ["a/x.obj", "a/y.obj"])
+def test_a_new_folder_that_changed_since_the_cached_index_is_fetched_whole(bucket, tmp_path, replacement):
+    bucket.put("bkt", "a/x.obj", b"old")
+    Bucket("bkt").objects()
+    del bucket.buckets["bkt"]["a/x.obj"]
+    for name in (replacement, "a/added.obj", "a/added.fbx"):
+        bucket.put("bkt", name, b"new")
+    fetch_database("bkt", ["a"], str(tmp_path), model_formats=["obj"])
+    assert {path.relative_to(tmp_path).as_posix(): path.read_bytes() for path in tmp_path.glob("a/*")} == {replacement: b"new", "a/added.obj": b"new"}
+
+
 def test_a_folder_that_is_already_there_is_not_confirmed_without_the_store(store, tmp_path, monkeypatch):
     store.put("arena-public", "a/x.png", b"1")
     fetch_database("arena-public", ["a"], str(tmp_path))

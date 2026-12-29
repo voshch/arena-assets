@@ -23,6 +23,7 @@ from arena_assets.impl.affordance import Affordances, structure_affordances, uns
 from arena_assets.impl.articulation import Articulation, ArticulationError, link_mesh, static_mesh, structure_articulation, unstructure_articulation
 from arena_assets.utils import ModelConverter
 from arena_assets.utils.affordance import SEAT_FALLBACK, SEAT_SIZE, capped_at_link, largest_seat, place_volumes, surface_z
+from arena_assets.utils.collada import FaultKind, Look, collada_faults
 from arena_assets.utils.geom import BoundingBox
 from arena_assets.utils.logging import get_logger
 from arena_assets.utils.mesh_io import read_mesh
@@ -262,6 +263,25 @@ def built_model(dest: Path, name: str) -> Path | None:
         if path.is_file():
             return path
     return None
+
+
+def check_collada(dest: Path, looks: Sequence[Look], label: str) -> None:
+    """Warn about every .dae below dest that looks unlike its source, ValueError for one Gazebo draws broken."""
+    files = sorted(dest.rglob("*.dae"))
+    if not files:
+        return
+    for look in looks:
+        for lost in look.lost:
+            logger.warning("%s: a .dae cannot hold the %s of material %s", label, lost, look.name)
+    broken = []
+    for path in files:
+        for fault in collada_faults(path, looks):
+            if fault.kind is FaultKind.INDEX:
+                broken.append(f"{path.name}: {fault}")
+            else:
+                logger.warning("%s: %s: %s", label, path.name, fault)
+    if broken:
+        raise ValueError("; ".join(broken))
 
 
 def carry_slots(slots: list[Slot], built: list[Slot]) -> list[Slot]:
@@ -569,7 +589,7 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
                     articulation = self._built_articulation(annotation, rectified)
                     bounding_box = BoundingBox(scan.values[2]).round(4)
                     extracted = object_lights([SourceLight(**{key: tuple(value) if isinstance(value, list) else value for key, value in light.items()}) for light in scan.values[3]], [SourceMaterial(name=material["name"], center=tuple(material["center"])) for material in scan.values[5]])
-                    steps: list[tuple] = [("prepare_glow", [light.glow for light in annotation.lights or extracted if light.glow is not None])]
+                    steps: list[tuple] = [("prepare_glow", [light.glow for light in annotation.lights or extracted if light.glow is not None]), ("looks",)]
                     if annotation.affordances:
                         points, triangles = _mesh(scan.values[6])
                         annotation.affordances = place_slots(annotation, points, triangles, bounding_box, recompute=self._recompute_affordances)
@@ -591,6 +611,8 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
             if self._max_texture > 0:
                 for limit in result.values[[step[0] for step in steps].index("limit_textures")]:
                     logger.info("Texture %s of %s: %dx%d to %dx%d", limit["name"], annotation.path, limit["width"], limit["height"], limit["new_width"], limit["new_height"])
+
+            check_collada(dest, [Look(**look) for look in result.values[1]], str(annotation.path))
 
             logger.info("Processed model %s", annotation.path)
             runs = [scan, result, *link_runs]

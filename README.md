@@ -61,6 +61,8 @@ Build options are passed with `-o key=value`:
 
 Each type is discovered under its own directory of the dataset (`Object`, `Material`, `Human`, `Sound`).
 
+Vertex color channels no material reads are dropped on load, a uniform one is folded into its material, and at most one per mesh is left. A `.dae` holds one picture or one color per material and no glow picture, so the build warns with the object's name for everything it cannot hold and for every color, glow or picture that differs from the source (`arena_assets.utils.collada.collada_faults`). An object whose `.dae` Gazebo would draw broken is refused.
+
 `--overwrite` controls re-building: `skip` (default) keeps existing entries, `overwrite` rebuilds them, `annotations` only refreshes annotations.
 
 ### Material looks

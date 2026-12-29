@@ -429,13 +429,9 @@ def test_convert_measures_the_placed_obj(blender, tmp_path):
     assert (bounds.min_z, bounds.max_z) == pytest.approx((0.0, 1.5), abs=1e-4)
 
 
-def test_convert_refuses_a_footprint_the_builder_would_rescale(blender, tmp_path):
+def test_convert_keeps_the_size_of_a_footprint_over_5_m(blender, tmp_path):
     crate(tmp_path, {"model.sdf": CRATE_SDF.replace("<scale>0.5 0.5 0.5</scale>", "<scale>3 3 3</scale>")})
-    out = tmp_path / "openrobotics"
-    imp = importer(tmp_path)
-    with pytest.raises(ValueError, match="Crate measures 6.00 m by 3.00 m, the object builder rescales a footprint of that size to 0.06 m by 0.03 m"):
-        imp.convert("Crate", imp.fetch("Crate"), out)
-    assert not out.exists()
+    assert extents(convert(tmp_path, "Crate") / "Common" / "Object" / "Crate")[:2] == pytest.approx((6.0, 3.0), abs=1e-3)
     assert not (tmp_path / "cache" / "stage" / "Crate").exists()
 
 

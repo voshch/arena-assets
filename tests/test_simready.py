@@ -252,11 +252,12 @@ def test_fetch_of_an_unknown_folder_names_the_listing_command(host, tmp_path):
         importer(host, tmp_path).fetch("nothing_a01")
 
 
-def test_import_refuses_a_footprint_the_builder_would_rescale_and_drops_the_download(host, tmp_path):
+def test_import_keeps_the_size_of_a_footprint_over_5_m(blender, host, tmp_path):
     package(host, edge_m=6.0)
     imp = importer(host, tmp_path)
-    with pytest.raises(ValueError, match=r"bin_waste_a01 is 6.00 x 6.00 m, the object builder rescales a footprint over 5 m"):
-        imp.import_item(ITEM, tmp_path / "out")
+    target = imp.import_item(ITEM, tmp_path / "out")
+    box = yaml.safe_load((target / ANNOTATION_NAME).read_text())["bounding_box"]
+    assert [high - low for low, high in box[:2]] == pytest.approx([6.0, 6.0], abs=1e-3)
     assert not imp.package(ITEM).exists()
 
 

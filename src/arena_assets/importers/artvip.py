@@ -13,7 +13,6 @@ from arena_assets.importers import IMPORTERS, Attribution, Importer
 from arena_assets.importers.articulated import ASSET_TYPE, DOMAIN, build, slug, usd_articulation, write_articulation
 from arena_assets.importers.gso import annotate
 from arena_assets.importers.providers import HFHub, Provider
-from arena_assets.importers.simready import MAX_FOOTPRINT_M, footprint
 
 REPO = "X-Humanoid/ArtVIP"
 REVISION = "d22f2095bc9db29fdd4b60f4a3c4f8177e1f5e9e"
@@ -100,9 +99,6 @@ class ArtVIP(Importer):
         return stage
 
     def convert(self, item: str, src: Path, out: Path) -> str:
-        size = footprint(src)
-        if max(size[0], size[1]) > MAX_FOOTPRINT_M:
-            raise ValueError(f"{item} is {size[0]:.2f} x {size[1]:.2f} m, the object builder rescales a footprint over {MAX_FOOTPRINT_M:g} m")
         try:
             return build(lambda dataset: self.stage(item, src, dataset), self.cache, out, item)
         finally:

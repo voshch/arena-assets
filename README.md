@@ -55,11 +55,14 @@ Build options are passed with `-o key=value`:
 | `formats` | object | comma-separated model formats to export (`*` for all) |
 | `previews` | object | render preview images |
 | `max-texture` | object, material | fit every texture into this many pixels on its longer side and store 16-bit maps with 8 bits per channel (default `2048`, `0` keeps them as they are) |
+| `obj-unit` | object | length of one unit of the `.obj` sources in meters, for example `0.01` for centimeters |
 | `procthor` | object, material | export a ProcTHOR-compatible `asset-database.json` |
 | `bake-mdl` | object | bake embedded MDL materials with Isaac Sim |
 | `recompute-affordances` | object | recompute the z range of every affordance slot, hand-set ones included |
 
 Each type is discovered under its own directory of the dataset (`Object`, `Material`, `Human`, `Sound`).
+
+Sizes come from the unit the source file states (USD `metersPerUnit`, FBX unit scale, COLLADA `<unit>`, glTF meters). An `.obj` states none and is read in meters, with a warning over 5 m, unless `-o obj-unit` names the unit.
 
 Vertex color channels no material reads are dropped on load, a uniform one is folded into its material, and at most one per mesh is left. A `.dae` holds one picture or one color per material and no glow picture, so the build warns with the object's name for everything it cannot hold and for every color, glow or picture that differs from the source (`arena_assets.utils.collada.collada_faults`). An object whose `.dae` Gazebo would draw broken is refused.
 

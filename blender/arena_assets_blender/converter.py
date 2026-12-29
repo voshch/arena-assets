@@ -277,18 +277,6 @@ class ModelConverter:
         self.transform_coordinates(CoordinateSystem.default())
         bbox = self.bounding_box()
 
-        # Check if model is too large in x or y and scale down if needed
-        size_x = bbox.max_x - bbox.min_x
-        size_y = bbox.max_y - bbox.min_y
-        if size_x > 5 or size_y > 5:
-            bpy.ops.object.select_all(action="SELECT")
-            try:
-                bpy.ops.transform.resize(value=(0.01, 0.01, 0.01))
-            finally:
-                bpy.ops.object.select_all(action="DESELECT")
-            # Recalculate bounding box after scaling
-            bbox = self.bounding_box()
-
         translation = mathutils.Vector(
             (
                 0.0,

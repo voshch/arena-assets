@@ -381,9 +381,10 @@ class Bucket:
         return bool(self.listdir(prefix))
 
     def list_assets(self, prefix: str = "") -> list[str]:
-        """Asset directories under a prefix: the parents of annotation files."""
+        """Asset directories under a prefix: the parents of annotation files, a link to another asset left out."""
         prefix = _under(prefix)
-        names = [entry["name"].removeprefix(self._folder) for entry in self._matching(lambda name: name.startswith(prefix) and PurePosixPath(name).name == ANNOTATION_NAME)]
+        found = self._matching(lambda name: name.startswith(prefix) and PurePosixPath(name).name == ANNOTATION_NAME)
+        names = [entry["name"].removeprefix(self._folder) for entry in found if "link" not in entry]
         return outermost([os.path.dirname(name) for name in names])
 
     def listchildren(self, prefix: str, containing: str | None = None) -> list[str]:

@@ -33,6 +33,12 @@ arena-assets net default list
 # walk a source by folders: object count and size below each folder, then the files
 arena-assets net arena-public browse Common/Object
 
+# list the folders of the files that match a path pattern, a star staying inside one folder
+arena-assets net arena-public list --match '*/scenarios/*/version.json'
+
+# give up after 10 s of silence or 60 s in total
+arena-assets net --silence 10 --deadline 60 arena-public list
+
 # download assets into a local directory
 arena-assets net default fetch -o ./models Common/Material/Oak_Planks
 

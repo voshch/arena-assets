@@ -7,6 +7,7 @@ import io
 import logging
 import math
 import os
+import tempfile
 import types
 import typing
 import xml.sax.saxutils
@@ -815,24 +816,31 @@ ModelConverter.register(ModelFormat.USD, ModelFormat.USDA, ModelFormat.USDC, Mod
 _PACKED_SUFFIX = {"JPEG": ".jpg", "PNG": ".png", "OPEN_EXR": ".exr", "TARGA": ".tga", "BMP": ".bmp", "WEBP": ".webp"}
 
 
-def obj_export(filepath: str):
-    """Export an OBJ folder, the packed images without a file (as a glTF brings them) written into it so the MTL can name them."""
-    base_path = Path(filepath)
-    base_path.mkdir(parents=True, exist_ok=True)
+@contextlib.contextmanager
+def _pathless_images_as_files(directory: Path, stem: str) -> typing.Iterator[None]:
+    """Write the packed images without a file (as a glTF brings them) into directory under names of their own while the context is open."""
     pathless = [image for image in bpy.data.images if image.packed_file is not None and not image.filepath]
     for n, image in enumerate(pathless):
-        target = base_path / f"{base_path.stem}_texture_{n}{_PACKED_SUFFIX.get(image.file_format, '.png')}"
+        target = directory / f"{stem}_texture_{n}{_PACKED_SUFFIX.get(image.file_format, '.png')}"
         target.write_bytes(image.packed_file.data)
         image.filepath = str(target)
     try:
+        yield
+    finally:
+        for image in pathless:
+            image.filepath = ""
+
+
+def obj_export(filepath: str):
+    """Export an OBJ folder, the packed images without a file written into it so the MTL can name them."""
+    base_path = Path(filepath)
+    base_path.mkdir(parents=True, exist_ok=True)
+    with _pathless_images_as_files(base_path, base_path.stem):
         bpy.ops.wm.obj_export(
             filepath=str(base_path / f"{base_path.stem}.obj"),
             export_materials=True,
             path_mode="COPY",
         )
-    finally:
-        for image in pathless:
-            image.filepath = ""
 
 
 ModelConverter.register(ModelFormat.OBJ)(_ModelConverterExt.inline(CoordinateSystem.default(), bpy.ops.wm.obj_import, obj_export))
@@ -853,18 +861,18 @@ def fbx_import(filepath: str):
                         metallic_socket.default_value = 0.0
 
 
-ModelConverter.register(ModelFormat.FBX)(
-    _ModelConverterExt.inline(
-        CoordinateSystem.default(),
-        fbx_import,
-        functools.partial(
-            bpy.ops.export_scene.fbx,
+def fbx_export(filepath: str):
+    """Export an FBX with every image embedded, which Blender tells apart by file name alone."""
+    with tempfile.TemporaryDirectory() as directory, _pathless_images_as_files(Path(directory), Path(filepath).stem):
+        bpy.ops.export_scene.fbx(
+            filepath=filepath,
             object_types={"ARMATURE", "EMPTY", "MESH", "OTHER"},
             embed_textures=True,
             path_mode="COPY",
-        ),
-    )
-)
+        )
+
+
+ModelConverter.register(ModelFormat.FBX)(_ModelConverterExt.inline(CoordinateSystem.default(), fbx_import, fbx_export))
 
 
 def _collada_save(**options: typing.Any) -> None:

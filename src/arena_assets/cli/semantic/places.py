@@ -22,7 +22,7 @@ def propose_command(
     model: str = typer.Option("gemini-3.8-flash", "--model", help="Gemini model id"),
     thinking: Thinking = typer.Option(Thinking.LOW, "--thinking", help="Gemini thinking level, as the model supports"),
 ):
-    """Propose hoi::place tags and place volumes for table-like objects. The name pass needs GEMINI_API_KEY and arena_assets[vlm], --only skips it."""
+    """Propose hoi::place tags and place volumes for table-like objects. The name pass needs GEMINI_API_KEY and arena_assets\\[vlm], --only skips it."""
     files = seats.object_annotations(source)
     if unknown := [asset for asset in only if asset not in files]:
         raise fail(GROUP, f"no source annotation for {', '.join(unknown)} under {source}, asset paths look like {next(iter(files), 'Office/Object/Desk_A')}")

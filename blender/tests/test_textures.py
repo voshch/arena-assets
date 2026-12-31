@@ -92,6 +92,37 @@ def test_an_obj_names_the_packed_images_a_gltf_brings_without_a_file(tmp_path):
     assert all(Image.open(out / name).getpixel((0, 0)) == (200, 10, 10) for name in maps)
 
 
+TWO_PATHLESS = """import json, sys, bpy
+from arena_assets_blender.converter import ModelConverter
+
+out, *textures = sys.argv[1:]
+with ModelConverter() as converter:
+    for n, texture in enumerate(textures):
+        bpy.ops.mesh.primitive_cube_add(size=1.0, location=(2.0 * n, 0.0, 0.0))
+        material = bpy.data.materials.new(f"Skin{n}")
+        material.use_nodes = True
+        node = material.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = bpy.data.images.load(texture)
+        node.image.pack()
+        node.image.filepath = ""
+        material.node_tree.links.new(node.outputs["Color"], material.node_tree.nodes["Principled BSDF"].inputs["Base Color"])
+        bpy.context.object.data.materials.append(material)
+    converter.save(out)
+with ModelConverter() as converter:
+    converter.load(out)
+    images = {m.name: next(n.image for n in m.node_tree.nodes if n.type == "TEX_IMAGE") for m in bpy.data.materials if m.name.startswith("Skin")}
+    colors = {name: [round(channel) for channel in image.pixels[:3]] for name, image in images.items()}
+print(json.dumps(colors))
+"""
+
+
+def test_an_fbx_embeds_every_packed_image_a_gltf_brings_without_a_file(tmp_path):
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(tmp_path / "red.png")
+    Image.new("RGB", (8, 8), (0, 0, 255)).save(tmp_path / "blue.png")
+    proc = subprocess.run([sys.executable, "-c", TWO_PATHLESS, *(str(tmp_path / name) for name in ("skin.fbx", "red.png", "blue.png"))], capture_output=True, text=True, timeout=300, check=True)
+    assert json.loads(proc.stdout.splitlines()[-1]) == {"Skin0": [1, 0, 0], "Skin1": [0, 0, 1]}
+
+
 @pytest.mark.parametrize(
     ("mode", "size", "max_px", "expected", "image_format"),
     [("RGB", (4096, 100), 2048, (2048, 50), "JPEG"), ("RGBA", (300, 300), 2048, (300, 300), "PNG"), ("I;16", (20, 10), 8, (8, 4), "JPEG")],

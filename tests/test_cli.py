@@ -1,10 +1,12 @@
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from arena_assets.__main__ import app
 from arena_assets.impl.fetch import package_version
 from arena_assets.cli.db.query import parse_filters
+from cli_output import plain
 
 runner = CliRunner()
 
@@ -29,6 +31,20 @@ def test_version():
 def test_invalid_log_level():
     result = runner.invoke(app, ["--log-level", "bogus", "version"])
     assert result.exit_code == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "text"),
+    [
+        (["net"], "<bucket>[/<folder>]"),
+        (["semantic", "seats", "propose"], "arena_assets[vlm]"),
+        (["semantic", "places", "propose"], "arena_assets[vlm]"),
+    ],
+)
+def test_help_prints_its_square_brackets(command, text):
+    result = runner.invoke(app, [*command, "--help"])
+    assert result.exit_code == 0, result.exception
+    assert text in plain(result.output)
 
 
 def test_db_query_outputs_path(database_path):

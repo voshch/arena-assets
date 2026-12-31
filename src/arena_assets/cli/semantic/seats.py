@@ -33,7 +33,7 @@ def propose_command(
     samples: int = typer.Option(3, "--samples", min=1, help="Answers per object, merged by consensus"),
     thinking: Thinking = typer.Option(Thinking.LOW, "--thinking", help="Gemini thinking level, as the model supports"),
 ):
-    """Ask Gemini which objects are for sitting and where their sit slots are, writing proposals for review. Needs GEMINI_API_KEY and arena_assets[vlm]."""
+    """Ask Gemini which objects are for sitting and where their sit slots are, writing proposals for review. Needs GEMINI_API_KEY and arena_assets\\[vlm]."""
     files = seats.object_annotations(source)
     if unknown := [asset for asset in only if asset not in files]:
         raise fail(GROUP, f"no source annotation for {', '.join(unknown)} under {source}, asset paths look like {next(iter(files), 'Residential/Object/Sofa_B')}")

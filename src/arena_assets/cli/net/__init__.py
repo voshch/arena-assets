@@ -38,7 +38,7 @@ def add_to_cmd(cmd: typer.Typer):
     @net_app.callback()
     def net_callback(
         ctx: typer.Context,
-        source: str = typer.Argument(help="Asset store source, <bucket>[/<folder>] such as arena-public or arena-internal, `default` for arena-public"),
+        source: str = typer.Argument(help="Asset store source, <bucket>\\[/<folder>] such as arena-public or arena-internal, `default` for arena-public"),
         silence: float | None = typer.Option(None, "--silence", min=0.1, help="Give up when the store sends nothing for this many seconds instead of 60"),
         deadline: float | None = typer.Option(None, "--deadline", min=0.1, help="Give up when the whole command takes longer than this many seconds"),
     ):

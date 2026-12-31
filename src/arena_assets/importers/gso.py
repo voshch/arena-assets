@@ -206,15 +206,11 @@ def shown(archive: zipfile.ZipFile, item: str) -> Visual:
 
 
 def measured(source: Path, item: str, worker: BlenderWorker) -> None:
-    """Refuse a staged model the builder's converter loads empty or rescales."""
+    """Refuse a staged model the builder's converter loads empty."""
     mesh = next(path for path in sorted(source.rglob("*")) if path.suffix in MESHES)
-    values = worker.run([("load", str(mesh)), ("bounding_box",), ("rectify",), ("bounding_box",)]).values
-    loaded = [high - low for low, high in values[1]]
-    built = [high - low for low, high in values[3]]
-    if not any(loaded):
+    values = worker.run([("load", str(mesh)), ("bounding_box",)]).values
+    if not any(high - low for low, high in values[1]):
         raise ValueError(f"{item}: the builder's converter loads no geometry from {mesh.name}")
-    if any(abs(before - after) > 1e-6 * max(loaded) for before, after in zip(loaded, built, strict=True)):
-        raise ValueError(f"{item} measures {loaded[0]:.2f} m by {loaded[1]:.2f} m, the object builder rescales a footprint of that size to {built[0]:.2f} m by {built[1]:.2f} m")
 
 
 def scrub(text: str) -> str:

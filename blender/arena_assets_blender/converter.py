@@ -23,6 +23,7 @@ from .geom import BoundingBox
 from .io_utils import capture_all_output
 from .lights import SourceLight, SourceMaterial, UsdLight, matching_prim
 from .links import LinkBox, LinkObjects, Side, base_name, link_of, node_links
+from .looks import SourceLook, collada_looks, shader_of, simplify_colors, source_looks
 from .textures import TextureLimit, limited
 
 logger = logging.getLogger("ModelConverter")
@@ -30,14 +31,8 @@ logger = logging.getLogger("ModelConverter")
 GLOW_MATERIALS = "glow_materials"
 
 
-def _principled(material: bpy.types.Material) -> bpy.types.Node | None:
-    if not material.use_nodes or material.node_tree is None:
-        return None
-    return next((node for node in material.node_tree.nodes if node.type == "BSDF_PRINCIPLED"), None)
-
-
 def _is_emissive(material: bpy.types.Material) -> bool:
-    principled = _principled(material)
+    principled = shader_of(material)
     if principled is None:
         return False
     color, strength = principled.inputs["Emission Color"], principled.inputs["Emission Strength"]
@@ -267,6 +262,7 @@ class ModelConverter:
         if ext in self.__exts:
             ext_cls = self.__exts[ext]
             ext_cls.load(path, **options)
+            simplify_colors()
             self._coordinates = ext_cls.coordinates()
         else:
             raise ValueError(f"Unsupported file extension: {ext}")
@@ -280,18 +276,6 @@ class ModelConverter:
 
         self.transform_coordinates(CoordinateSystem.default())
         bbox = self.bounding_box()
-
-        # Check if model is too large in x or y and scale down if needed
-        size_x = bbox.max_x - bbox.min_x
-        size_y = bbox.max_y - bbox.min_y
-        if size_x > 5 or size_y > 5:
-            bpy.ops.object.select_all(action="SELECT")
-            try:
-                bpy.ops.transform.resize(value=(0.01, 0.01, 0.01))
-            finally:
-                bpy.ops.object.select_all(action="DESELECT")
-            # Recalculate bounding box after scaling
-            bbox = self.bounding_box()
 
         translation = mathutils.Vector(
             (
@@ -432,6 +416,10 @@ class ModelConverter:
         """Names of the materials used by mesh faces of the scene, sorted."""
         return sorted({name for obj in bpy.context.scene.objects if obj.type == "MESH" for name in _material_faces(obj)})
 
+    def looks(self) -> list[SourceLook]:
+        """Looks of the materials used by mesh faces of the scene, sorted by name."""
+        return source_looks(self.materials())
+
     def emissive_materials(self) -> list[SourceMaterial]:
         """Materials with a constant emission used by mesh faces of the scene, sorted by name."""
         bpy.context.view_layer.update()
@@ -456,7 +444,7 @@ class ModelConverter:
 
         for name in glow:
             material = bpy.data.materials[name]
-            principled = _principled(material)
+            principled = shader_of(material)
             if principled is None:
                 continue
             color, strength = principled.inputs["Emission Color"], principled.inputs["Emission Strength"]
@@ -879,33 +867,8 @@ ModelConverter.register(ModelFormat.FBX)(
 )
 
 
-@contextlib.contextmanager
-def _emission_images_on_base_color() -> typing.Iterator[None]:
-    """Moves an image that drives only a material's emission onto its base color, since COLLADA writes no emission texture."""
-    moved = []
-    for material in bpy.data.materials:
-        principled = _principled(material)
-        if principled is None:
-            continue
-        base, emission = principled.inputs["Base Color"], principled.inputs["Emission Color"]
-        if base.is_linked or not emission.is_linked or emission.links[0].from_node.type != "TEX_IMAGE":
-            continue
-        image = emission.links[0].from_socket
-        moved.append((material, base, emission, image, tuple(emission.default_value)))
-        material.node_tree.links.remove(emission.links[0])
-        emission.default_value = (0.0, 0.0, 0.0, 1.0)
-        material.node_tree.links.new(image, base)
-    try:
-        yield
-    finally:
-        for material, base, emission, image, value in moved:
-            material.node_tree.links.remove(base.links[0])
-            emission.default_value = value
-            material.node_tree.links.new(image, emission)
-
-
 def _collada_save(**options: typing.Any) -> None:
-    with _emission_images_on_base_color():
+    with collada_looks():
         bpy.ops.wm.collada_export(**options)
 
 
@@ -923,7 +886,7 @@ def _collada_export(path: Path, objects: typing.Iterable[bpy.types.Object]) -> N
 
 
 def _sdf_material(material: bpy.types.Material) -> str:
-    principled = _principled(material)
+    principled = shader_of(material)
     if principled is None or principled.inputs["Base Color"].is_linked:
         return ""
     color = " ".join(f"{round(channel, 4):g}" for channel in principled.inputs["Base Color"].default_value[:3])

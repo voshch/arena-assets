@@ -403,3 +403,14 @@ def test_delete_of_an_object_already_gone_counts_as_removed(store):
     store.buckets["arena-internal"] = {}
     Bucket("arena-internal", token="tok").delete("gone.bin")
     assert store.seen("DELETE", "/arena-internal/gone.bin")
+
+
+def test_a_linked_asset_is_not_listed_but_still_exists_and_downloads(store, tmp_path):
+    for name in ("Common/Object/Toilet", "Hospital/Object/SM_Toilet"):
+        store.put("arena-public", f"{name}/annotation.yaml", b"note")
+    store.links["Hospital/Object/SM_Toilet/annotation.yaml"] = "Common/Object/Toilet/annotation.yaml"
+    bucket = Bucket("arena-public")
+    assert bucket.list_assets() == ["Common/Object/Toilet"]
+    assert bucket.asset_exists("Hospital/Object/SM_Toilet")
+    bucket.download("Hospital/Object/SM_Toilet/annotation.yaml", str(tmp_path / "note"))
+    assert (tmp_path / "note").read_bytes() == b"note"

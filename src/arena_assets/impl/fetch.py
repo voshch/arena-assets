@@ -381,9 +381,10 @@ class Bucket:
         return bool(self.listdir(prefix))
 
     def list_assets(self, prefix: str = "") -> list[str]:
-        """Asset directories under a prefix: the parents of annotation files."""
+        """Asset directories under a prefix: the parents of annotation files, a link to another asset left out."""
         prefix = _under(prefix)
-        names = [entry["name"].removeprefix(self._folder) for entry in self._matching(lambda name: name.startswith(prefix) and PurePosixPath(name).name == ANNOTATION_NAME)]
+        found = self._matching(lambda name: name.startswith(prefix) and PurePosixPath(name).name == ANNOTATION_NAME)
+        names = [entry["name"].removeprefix(self._folder) for entry in found if "link" not in entry]
         return outermost([os.path.dirname(name) for name in names])
 
     def listchildren(self, prefix: str, containing: str | None = None) -> list[str]:
@@ -514,6 +515,7 @@ def fetch_database(
     """Download files from multiple paths of an asset store source.
 
     A path that is already in the destination is compared with the current index of the store, never with a cached one.
+    When a download shows that the cached index was out of date, the paths are listed and fetched again.
 
     Args:
         bucket: The source to download from, `<bucket>[/<folder>]`
@@ -627,6 +629,7 @@ def fetch_database(
                         except StoreError as e:
                             if e.status != 404:
                                 raise
+                            b._refresh()
                             logger.warning("Skipping '%s' - listed in the index but gone from the store", blob_name)
                             continue
 
@@ -662,3 +665,7 @@ def fetch_database(
     except Exception as e:
         logger.error("Fetch error: %s", e)
         raise
+
+    if b.listdirs(bucket_paths) != all_blobs_by_path:
+        logger.info("The store changed since the cached index, listing the paths again")
+        fetch_database(bucket, bucket_paths, destination, annotations, model_formats)

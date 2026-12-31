@@ -23,6 +23,7 @@ from arena_assets.impl.affordance import Affordances, structure_affordances, uns
 from arena_assets.impl.articulation import Articulation, ArticulationError, link_mesh, static_mesh, structure_articulation, unstructure_articulation
 from arena_assets.utils import ModelConverter
 from arena_assets.utils.affordance import SEAT_FALLBACK, SEAT_SIZE, capped_at_link, largest_seat, place_volumes, surface_z
+from arena_assets.utils.collada import FaultKind, Look, collada_faults
 from arena_assets.utils.geom import BoundingBox
 from arena_assets.utils.logging import get_logger
 from arena_assets.utils.mesh_io import read_mesh
@@ -42,6 +43,7 @@ logger = get_logger("build.object")
 LUMENS_PER_WATT = 683.0
 ISAAC_EXPOSURE_GAIN = 5.0
 MAX_CONE_DEG = 179.99
+LARGE_FOOTPRINT_M = 5.0
 
 
 class LightFixture(enum.StrEnum):
@@ -262,6 +264,25 @@ def built_model(dest: Path, name: str) -> Path | None:
         if path.is_file():
             return path
     return None
+
+
+def check_collada(dest: Path, looks: Sequence[Look], label: str) -> None:
+    """Warn about every .dae below dest that looks unlike its source, ValueError for one Gazebo draws broken."""
+    files = sorted(dest.rglob("*.dae"))
+    if not files:
+        return
+    for look in looks:
+        for lost in look.lost:
+            logger.warning("%s: a .dae cannot hold the %s of material %s", label, lost, look.name)
+    broken = []
+    for path in files:
+        for fault in collada_faults(path, looks):
+            if fault.kind is FaultKind.INDEX:
+                broken.append(f"{path.name}: {fault}")
+            else:
+                logger.warning("%s: %s: %s", label, path.name, fault)
+    if broken:
+        raise ValueError("; ".join(broken))
 
 
 def carry_slots(slots: list[Slot], built: list[Slot]) -> list[Slot]:
@@ -516,6 +537,7 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
 
         self._previews_enabled = False
         self._max_texture = MAX_TEXTURE_PX
+        self._obj_unit: float | None = None
         self._recompute_affordances = False
 
     @classmethod
@@ -562,14 +584,20 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
             textures = Path(tempfile.mkdtemp(prefix=".textures-", dir=dest))
             try:
                 load_options = [{"merge_parent_xform": False}] if annotation.articulation is not None and self.is_usd(input_file.name) else []
+                unitless = input_file.suffix.lower() == ".obj"
+                if unitless and self._obj_unit is not None:
+                    load_options = [{"global_scale": self._obj_unit}]
                 lights_step = ("lights", str(Path(annotation.path) / main_file) if self.is_usd(main_file) else None, *([annotation.articulation.links, annotation.articulation.root] if annotation.articulation is not None else []))
                 scan = self._blender.run([("load", str(input_file), *load_options), ("rectify",), ("bounding_box",), lights_step, ("remove_lights",), ("emissive_materials",), *([("triangles",)] if annotation.affordances else [])], keep=True)
                 try:
                     rectified = np.array(scan.values[1])
                     articulation = self._built_articulation(annotation, rectified)
                     bounding_box = BoundingBox(scan.values[2]).round(4)
+                    width, depth = bounding_box.max_x - bounding_box.min_x, bounding_box.max_y - bounding_box.min_y
+                    if unitless and self._obj_unit is None and max(width, depth) > LARGE_FOOTPRINT_M:
+                        logger.warning("%s is %.2f x %.2f m, its .obj states no unit and is read in meters, name another with -o obj-unit=<meters per unit>", annotation.path, width, depth)
                     extracted = object_lights([SourceLight(**{key: tuple(value) if isinstance(value, list) else value for key, value in light.items()}) for light in scan.values[3]], [SourceMaterial(name=material["name"], center=tuple(material["center"])) for material in scan.values[5]])
-                    steps: list[tuple] = [("prepare_glow", [light.glow for light in annotation.lights or extracted if light.glow is not None])]
+                    steps: list[tuple] = [("prepare_glow", [light.glow for light in annotation.lights or extracted if light.glow is not None]), ("looks",)]
                     if annotation.affordances:
                         points, triangles = _mesh(scan.values[6])
                         annotation.affordances = place_slots(annotation, points, triangles, bounding_box, recompute=self._recompute_affordances)
@@ -591,6 +619,8 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
             if self._max_texture > 0:
                 for limit in result.values[[step[0] for step in steps].index("limit_textures")]:
                     logger.info("Texture %s of %s: %dx%d to %dx%d", limit["name"], annotation.path, limit["width"], limit["height"], limit["new_width"], limit["new_height"])
+
+            check_collada(dest, [Look(**look) for look in result.values[1]], str(annotation.path))
 
             logger.info("Processed model %s", annotation.path)
             runs = [scan, result, *link_runs]
@@ -752,6 +782,14 @@ class ObjectDatabaseBuilder(DatabaseBuilder[ObjectAnnotation]):
     def max_texture(self, pixels: str = str(MAX_TEXTURE_PX)):
         self._max_texture = int(pixels)
         logger.info("Fitting textures into %d px, 0 keeps them as they are.", self._max_texture)
+
+    @enable.register("obj-unit")
+    def obj_unit(self, meters: str = "1"):
+        unit = float(meters)
+        if not (math.isfinite(unit) and unit > 0.0):
+            raise ValueError(f"obj-unit is the length of one unit in meters, for example 0.01 for centimeters, got {meters}")
+        self._obj_unit = unit
+        logger.info("Reading .obj files with %g m per unit.", unit)
 
     @enable.register("previews")
     def previews(self):

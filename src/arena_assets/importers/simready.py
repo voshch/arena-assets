@@ -28,7 +28,6 @@ ROOTS = ".metadata/com.nvidia.simready.root_usds.json"
 LAYERS = (".usd", ".usda", ".usdc")
 PHYSICS = ("payloads/Physics", "payloads/PhysX", "payloads/MuJoCo", "payloads/Newton")
 KEPT = "simready"
-MAX_FOOTPRINT_M = 5.0
 
 _WORD_START = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _VARIANT = re.compile(r"^[a-z]\d{2}$")
@@ -57,16 +56,6 @@ def joint_name(prim: str) -> str:
     """Joint of a SimReady joint prim, `joint_wheelPin_01_joint_00` as `wheel_pin_01`."""
     match = _JOINT.match(prim)
     return slug(match[1] if match else prim)
-
-
-def footprint(root: Path) -> tuple[float, float, float]:
-    """Size of a USD stage's default and render geometry in meters."""
-    from pxr import Usd, UsdGeom
-
-    stage = Usd.Stage.Open(str(root))
-    scale = UsdGeom.GetStageMetersPerUnit(stage)
-    size = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render]).ComputeWorldBound(stage.GetPseudoRoot()).ComputeAlignedRange().GetSize()
-    return size[0] * scale, size[1] * scale, size[2] * scale
 
 
 def missing(root: Path) -> list[Path]:
@@ -130,9 +119,6 @@ class SimReady(Importer):
     def build(self, item: str, src: Path, out: Path) -> str:
         """Build a downloaded package into out and keep its SimReady metadata beside the model."""
         root = self.root(item)
-        size = footprint(root)
-        if max(size[0], size[1]) > MAX_FOOTPRINT_M:
-            raise ValueError(f"{item} is {size[0]:.2f} x {size[1]:.2f} m, the object builder rescales a footprint over {MAX_FOOTPRINT_M:g} m")
         target = out / DOMAIN / ASSET_TYPE / item
         self.cache.mkdir(parents=True, exist_ok=True)
         dataset = Path(tempfile.mkdtemp(prefix="stage-", dir=self.cache))

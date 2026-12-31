@@ -340,3 +340,33 @@ def test_host_and_worker_write_the_same_sdf_model(blender_python):
     script = "import json, sys\nfrom arena_assets_blender import sdf_model\nglow = [tuple(g) for g in json.loads(sys.argv[1])]\nprint(json.dumps([sdf_model('box'), sdf_model('box', glow), sdf_model('box', plain=False)]))"
     worker = subprocess.run([blender_python, "-c", script, json.dumps(glow)], capture_output=True, text=True, timeout=120, env=environment(), check=True)
     assert json.loads(worker.stdout) == [sdf_model("box"), sdf_model("box", glow), sdf_model("box", plain=False)]
+
+
+@pytest.mark.parametrize(("unit", "length", "warned"), [(None, 900.0, True), ("0.01", 9.0, False)])
+def test_build_reads_a_large_obj_in_the_named_unit_and_warns_without_one(blender, tmp_path, caplog, unit, length, warned):
+    from arena_assets.impl.build.ObjectDatabaseBuilder import ObjectDatabaseBuilder
+
+    source = tmp_path / "input" / "Object" / "beam"
+    source.mkdir(parents=True)
+    corners = [(x, y, z) for x in (0.0, 900.0) for y in (0.0, 20.0) for z in (0.0, 20.0)]
+    (source / "beam.obj").write_text("".join(f"v {x} {y} {z}\n" for x, y, z in corners) + "f 1 2 4 3\nf 5 7 8 6\nf 1 5 6 2\nf 3 4 8 7\nf 1 3 7 5\nf 2 6 8 4\n")
+    (source / ANNOTATION_NAME).write_text(yaml.safe_dump({"desc": "beam"}))
+    dest = tmp_path / "output" / "Object" / "beam"
+    dest.mkdir(parents=True)
+    builder = ObjectDatabaseBuilder(tmp_path / "input", tmp_path / "output")
+    builder.enable("formats", "usdz")
+    if unit is not None:
+        builder.enable("obj-unit", unit)
+    with caplog.at_level("WARNING"):
+        built = builder.process_entity(builder.read_annotation_file(source), dest)
+
+    assert built is not None
+    assert max(built.bounding_box.max_x - built.bounding_box.min_x, built.bounding_box.max_y - built.bounding_box.min_y) == pytest.approx(length, abs=1e-3)
+    assert ("its .obj states no unit" in caplog.text) is warned
+
+
+def test_the_obj_unit_must_be_a_length(tmp_path):
+    from arena_assets.impl.build.ObjectDatabaseBuilder import ObjectDatabaseBuilder
+
+    with pytest.raises(ValueError, match="length of one unit in meters"):
+        ObjectDatabaseBuilder(tmp_path / "input", tmp_path / "output").enable("obj-unit", "0")
